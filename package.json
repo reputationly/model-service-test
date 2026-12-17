@@ -12,7 +12,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "npm run build && node --test dist/test/*.test.js",
     "start:offline": "npm run build && node dist/src/offline/server.js",
-    "build:offline": "npm run build && node scripts/package-offline.mjs"
+    "build:offline": "npm run build && node scripts/package-offline.mjs",
+    "build:edgeone": "npm run build && node scripts/build-edgeone.mjs"
   },
   "dependencies": {
     "@edgeone/makers-pg": "^0.0.2",

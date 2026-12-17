@@ -40,6 +40,8 @@ const CACHE_STATUS = {
 
 const state = {
   config: null,
+  authenticated: null,
+  user: null,
   view: 'new',
   draft: null,
   starting: false,
@@ -47,6 +49,10 @@ const state = {
   history: [],
   historyLoading: false,
   historyError: null,
+  adminCapabilities: [],
+  adminLoading: false,
+  adminError: null,
+  adminForm: null,
   currentRun: null,
   currentReport: null,
   runLoading: false,
@@ -234,10 +240,14 @@ function startTicker() {
 
 function renderHeader(active) {
   const running = state.running;
+  const showNav = state.authenticated !== false;
   const links = [
     { href: '#/new', label: '开始测试', key: 'new' },
     { href: '#/history', label: '测试记录', key: 'history' },
   ];
+  if (state.user?.isAdmin && state.config?.features?.adminCapabilities !== false) {
+    links.push({ href: '#/admin', label: '评测模型', key: 'admin' });
+  }
   return h(
     'header',
     { class: 'topbar' },
@@ -258,35 +268,58 @@ function renderHeader(active) {
         h('span', { class: 'brand-sub', text: 'MODEL SERVICE TEST' }),
       ),
     ),
+    showNav
+      ? h(
+          'nav',
+          { class: 'nav', 'aria-label': '主要导航' },
+          ...links.map((link) =>
+            h('a', {
+              class: active === link.key ? 'active' : '',
+              href: link.href,
+              'aria-current': active === link.key ? 'page' : null,
+              'aria-disabled': running ? 'true' : null,
+              onclick: (event) => {
+                if (running) event.preventDefault();
+              },
+              text: link.label,
+            }),
+          ),
+        )
+      : null,
     h(
-      'nav',
-      { class: 'nav', 'aria-label': '主要导航' },
-      ...links.map((link) =>
-        h('a', {
-          class: active === link.key ? 'active' : '',
-          href: link.href,
-          'aria-current': active === link.key ? 'page' : null,
-          'aria-disabled': running ? 'true' : null,
-          onclick: (event) => {
-            if (running) event.preventDefault();
-          },
-          text: link.label,
-        }),
+      'div',
+      { class: 'top-actions' },
+      state.user
+        ? h('span', { class: 'user-pill', text: state.user.isAdmin ? '管理员' : `用户 #${state.user.id}` })
+        : null,
+      h(
+        'span',
+        { class: 'mode-badge' },
+        h('span', { class: 'mode-dot' }),
+        modeLabel(),
       ),
-    ),
-    h(
-      'span',
-      { class: 'mode-badge' },
-      h('span', { class: 'mode-dot' }),
-      modeLabel(),
+      state.user
+        ? h(
+            'button',
+            {
+              class: 'button button-quiet',
+              type: 'button',
+              text: '退出',
+              onclick: () => void logout(),
+            },
+          )
+        : null,
     ),
   );
 }
 
 function render() {
-  const active = state.view === 'history' ? 'history' : state.view === 'new' ? 'new' : '';
+  const active =
+    state.view === 'history' ? 'history' : state.view === 'new' ? 'new' : state.view === 'admin' ? 'admin' : '';
   let content;
-  if (state.view === 'history') content = renderHistoryView();
+  if (state.authenticated === false) content = renderLoginView();
+  else if (state.view === 'history') content = renderHistoryView();
+  else if (state.view === 'admin') content = renderAdminView();
   else if (state.view === 'run') content = renderRunView();
   else if (state.view === 'new') content = renderNewView();
   else content = renderFatalView('页面不存在', '请返回开始测试。');
@@ -295,6 +328,25 @@ function render() {
     h('div', { class: 'app-shell' }, renderHeader(active), h('main', { class: 'main' }, content)),
   );
   updateElapsed();
+}
+
+function renderLoginView() {
+  const loginUrl = state.config?.loginUrl || '/api/auth/login';
+  return h(
+    'section',
+    { class: 'panel login-panel' },
+    h('p', { class: 'eyebrow', text: 'ONE ACCOUNT · ONE TEST HISTORY' }),
+    h('h1', { text: '先登录 new-api 账号，再开始测试。' }),
+    h('p', {
+      text: '测试站沿用 new-api 的用户身份。导航入口只对已登录用户显示；直接打开地址也需要先完成授权。',
+    }),
+    h(
+      'div',
+      { class: 'actions' },
+      h('a', { class: 'button button-primary', href: loginUrl, text: '使用 new-api 账号登录' }),
+    ),
+    h('p', { class: 'inline-note', text: '登录后会回到测试站。API Key 不会传给 new-api，也不会被测试站保存。' }),
+  );
 }
 
 function renderFatalView(title, message) {
@@ -317,6 +369,7 @@ function renderNewView() {
     suite: 'quick',
   };
   const protocol = protocolById(draft.protocol) ?? config.protocols[0];
+  const timeoutSeconds = Math.max(1, Math.round((config.policy?.timeoutMs ?? 110000) / 1000));
 
   const protocolSelect = h(
     'select',
@@ -505,7 +558,7 @@ function renderNewView() {
     ),
     h(
       'p',
-      { class: 'footer-note', text: '单个步骤最长约 110 秒；完整测试由多个步骤顺序组成，不等于所有请求都在 120 秒内完成。' },
+      { class: 'footer-note', text: `单个步骤最长约 ${timeoutSeconds} 秒；完整测试由多个步骤顺序组成，不等于所有请求都在 120 秒内完成。` },
     ),
   );
 }
@@ -1321,6 +1374,14 @@ async function requestCancel() {
   render();
 }
 
+async function logout() {
+  try {
+    await api('/api/auth/logout', { method: 'POST' });
+  } finally {
+    window.location.reload();
+  }
+}
+
 function sleep(ms) {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
@@ -1337,6 +1398,310 @@ async function showHistory() {
     state.historyError = error.message;
   } finally {
     state.historyLoading = false;
+    render();
+  }
+}
+
+function renderAdminView() {
+  if (!state.user?.isAdmin) {
+    return h(
+      'section',
+      { class: 'panel' },
+      h('h2', { text: '没有权限' }),
+      h('p', { class: 'inline-note', text: '只有有效的 new-api 管理员可以管理评审模型配置。' }),
+    );
+  }
+  if (state.adminLoading) {
+    return h('div', { class: 'loading-box' }, h('span', { class: 'spinner' }), '读取评审模型配置…');
+  }
+
+  const capabilities = state.adminCapabilities ?? [];
+  const list =
+    capabilities.length === 0
+      ? h('div', { class: 'empty-state' }, h('strong', { text: '还没有评测模型配置' }), h('p', { text: '添加一个可用的评审模型后，在线高级评审才可使用。' }))
+      : h(
+          'div',
+          { class: 'capability-list' },
+          ...capabilities.map((capability) =>
+            h(
+              'article',
+              { class: 'capability-card' },
+              h(
+                'div',
+                { class: 'capability-title' },
+                h('strong', { text: capability.label }),
+                h('span', {
+                  class: `status-badge ${capability.enabled ? 'status-ok' : 'status-dim'}`,
+                  text: capability.enabled ? '已启用' : '已停用',
+                }),
+              ),
+              h('p', {
+                class: 'history-meta',
+                text: `${protocolLabel(capability.protocol)} · ${capability.model} · ${hostOf(capability.baseUrl)}`,
+              }),
+              h('p', {
+                class: 'history-meta',
+                text: `API Key ${capability.secretHint || '已配置'} · 超时 ${Math.round(capability.timeoutMs / 1000)} 秒 · 最近修改 ${formatDate(capability.updatedAt)}`,
+              }),
+              h(
+                'div',
+                { class: 'history-actions' },
+                h('button', {
+                  class: 'button button-quiet',
+                  type: 'button',
+                  text: '编辑',
+                  onclick: () => {
+                    state.adminError = null;
+                    state.adminForm = { mode: 'edit', id: capability.id };
+                    render();
+                  },
+                }),
+                h('button', {
+                  class: 'button button-quiet',
+                  type: 'button',
+                  text: '删除',
+                  onclick: () => void deleteCapability(capability.id, capability.label),
+                }),
+              ),
+            ),
+          ),
+        );
+
+  return h(
+    'div',
+    {},
+    h(
+      'section',
+      { class: 'hero' },
+      h('p', { class: 'eyebrow', text: 'ADMIN · MODEL EVALUATION' }),
+      h('h1', { text: '评测模型' }),
+      h('p', {
+        text: '这些模型只用于在线的高级评审。API Key 使用主密钥加密后保存，页面和接口都不会回显明文。',
+      }),
+    ),
+    state.adminError
+      ? h('p', { class: 'form-error', role: 'alert', text: state.adminError })
+      : null,
+    state.adminForm ? renderCapabilityForm() : null,
+    h(
+      'section',
+      { class: 'panel' },
+      h(
+        'div',
+        { class: 'section-heading' },
+        h('h2', { text: '已配置的评审模型' }),
+        state.adminForm
+          ? null
+          : h('button', {
+              class: 'button button-primary',
+              type: 'button',
+              text: '新增配置',
+              onclick: () => {
+                state.adminError = null;
+                state.adminForm = { mode: 'new' };
+                render();
+              },
+            }),
+      ),
+      list,
+    ),
+  );
+}
+
+function renderCapabilityForm() {
+  const editing = state.adminForm?.mode === 'edit';
+  const existing = editing
+    ? state.adminCapabilities.find((item) => item.id === state.adminForm.id) ?? null
+    : null;
+  if (editing && !existing) {
+    return h(
+      'section',
+      { class: 'panel' },
+      h('h2', { text: '配置已不存在' }),
+      h('button', { class: 'button', type: 'button', text: '返回', onclick: () => { state.adminForm = null; render(); } }),
+    );
+  }
+
+  const protocolSelect = h(
+    'select',
+    { id: 'capability-protocol', name: 'protocol' },
+    ...state.config.protocols.map((protocol) =>
+      h('option', { value: protocol.id }, protocol.displayName),
+    ),
+  );
+  protocolSelect.value = existing?.protocol ?? 'openai-chat';
+
+  return h(
+    'form',
+    { class: 'panel form-stack', id: 'capability-form', onsubmit: handleCapabilitySubmit },
+    h(
+      'div',
+      { class: 'section-heading' },
+      h('h2', { text: editing ? `编辑：${existing.label}` : '新增评测模型' }),
+      h('p', { text: '只给管理员使用' }),
+    ),
+    h(
+      'div',
+      { class: 'field-row' },
+      h('label', { class: 'field', for: 'capability-label' }, h('span', { class: 'field-label', text: '配置名称' }), h('input', {
+        id: 'capability-label',
+        name: 'label',
+        type: 'text',
+        value: existing?.label ?? '',
+        placeholder: '例如 通用语义评审',
+        autocomplete: 'off',
+      })),
+      h('label', { class: 'field', for: 'capability-model' }, h('span', { class: 'field-label', text: '评审模型' }), h('input', {
+        id: 'capability-model',
+        name: 'model',
+        type: 'text',
+        value: existing?.model ?? '',
+        placeholder: '例如 judge-model',
+        autocomplete: 'off',
+      })),
+    ),
+    h(
+      'div',
+      { class: 'field-row' },
+      h('label', { class: 'field', for: 'capability-protocol' }, h('span', { class: 'field-label', text: '评审协议' }), protocolSelect),
+      h('label', { class: 'field', for: 'capability-baseUrl' }, h('span', { class: 'field-label', text: '评审服务地址' }), h('input', {
+        id: 'capability-baseUrl',
+        name: 'baseUrl',
+        type: 'url',
+        value: existing?.baseUrl ?? '',
+        placeholder: 'https://api.example.com/v1',
+        autocomplete: 'off',
+      })),
+    ),
+    h(
+      'label',
+      { class: 'field', for: 'capability-key' },
+      h('span', { class: 'field-label', text: 'API Key' }),
+      h('input', {
+        id: 'capability-key',
+        name: 'apiKey',
+        type: 'password',
+        placeholder: editing
+          ? `已配置 ${existing.secretHint}；留空则保持不变`
+          : '填写评审模型的 API Key',
+        autocomplete: 'off',
+      }),
+      h('span', { class: 'field-help', text: '保存后只显示脱敏尾号，不能再次读取原 Key。主密钥需要放在在线版环境变量 MST_CONFIG_KEY 中。' }),
+    ),
+    h(
+      'div',
+      { class: 'field-row' },
+      h('label', { class: 'field', for: 'capability-timeout' }, h('span', { class: 'field-label', text: '超时（毫秒）' }), h('input', {
+        id: 'capability-timeout',
+        name: 'timeoutMs',
+        type: 'number',
+        value: String(existing?.timeoutMs ?? 30000),
+        min: '1000',
+        max: '100000',
+        step: '1000',
+      })),
+      h('label', { class: 'field', for: 'capability-output' }, h('span', { class: 'field-label', text: '最大输出 tokens' }), h('input', {
+        id: 'capability-output',
+        name: 'maxOutputTokens',
+        type: 'number',
+        value: String(existing?.maxOutputTokens ?? 256),
+        min: '1',
+        max: '2048',
+        step: '1',
+      })),
+    ),
+    h(
+      'label',
+      { class: 'check-line', for: 'capability-enabled' },
+      h('input', { id: 'capability-enabled', name: 'enabled', type: 'checkbox', checked: existing?.enabled ?? true }),
+      h('span', { text: '启用这项评审能力' }),
+    ),
+    h(
+      'div',
+      { class: 'actions' },
+      h('button', { class: 'button button-primary', type: 'submit', text: '保存配置' }),
+      h('button', {
+        class: 'button',
+        type: 'button',
+        text: '取消',
+        onclick: () => {
+          state.adminForm = null;
+          state.adminError = null;
+          render();
+        },
+      }),
+    ),
+  );
+}
+
+async function handleCapabilitySubmit(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const data = new FormData(form);
+  const body = {
+    label: String(data.get('label') ?? '').trim(),
+    protocol: String(data.get('protocol') ?? ''),
+    baseUrl: String(data.get('baseUrl') ?? '').trim(),
+    model: String(data.get('model') ?? '').trim(),
+    timeoutMs: Number(data.get('timeoutMs') ?? 30000),
+    maxOutputTokens: Number(data.get('maxOutputTokens') ?? 256),
+    enabled: data.get('enabled') === 'on',
+  };
+  const apiKey = String(data.get('apiKey') ?? '').trim();
+  if (apiKey) body.apiKey = apiKey;
+  if (state.adminForm?.mode === 'new' && !apiKey) {
+    state.adminError = '新增评测模型时必须填写 API Key。';
+    render();
+    return;
+  }
+  try {
+    if (state.adminForm?.mode === 'edit') {
+      await api(`/api/admin/capabilities/${encodeURIComponent(state.adminForm.id)}`, {
+        method: 'PUT',
+        body: JSON.stringify(body),
+      });
+    } else {
+      await api('/api/admin/capabilities', { method: 'POST', body: JSON.stringify(body) });
+    }
+    state.adminForm = null;
+    state.adminError = null;
+    await showAdmin();
+  } catch (error) {
+    state.adminError = error.message;
+    render();
+  }
+}
+
+async function deleteCapability(id, label) {
+  if (!window.confirm(`删除「${label}」的评审模型配置？`)) return;
+  try {
+    await api(`/api/admin/capabilities/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    state.adminForm = null;
+    await showAdmin();
+  } catch (error) {
+    state.adminError = error.message;
+    render();
+  }
+}
+
+async function showAdmin() {
+  state.view = 'admin';
+  state.adminForm = null;
+  if (!state.user?.isAdmin) {
+    state.adminError = null;
+    render();
+    return;
+  }
+  state.adminLoading = true;
+  state.adminError = null;
+  render();
+  try {
+    const data = await api('/api/admin/capabilities');
+    state.adminCapabilities = data.capabilities ?? [];
+  } catch (error) {
+    state.adminError = error.message;
+  } finally {
+    state.adminLoading = false;
     render();
   }
 }
@@ -1362,6 +1727,11 @@ async function loadRun(id) {
 }
 
 async function handleLocation() {
+  if (state.authenticated === false) {
+    state.view = 'login';
+    render();
+    return;
+  }
   if (state.running) {
     if (state.currentRun) {
       history.replaceState(null, '', `#/run/${encodeURIComponent(state.currentRun.id)}`);
@@ -1369,6 +1739,10 @@ async function handleLocation() {
     return;
   }
   const hash = location.hash || '#/new';
+  if (hash.startsWith('#/admin')) {
+    await showAdmin();
+    return;
+  }
   if (hash.startsWith('#/history')) {
     await showHistory();
     return;
@@ -1402,6 +1776,18 @@ async function init() {
       model: '',
       suite: 'quick',
     };
+    if (state.config.features?.login) {
+      try {
+        const session = await api('/api/auth/session');
+        state.user = session.user ?? null;
+        state.authenticated = Boolean(state.user);
+      } catch {
+        state.user = null;
+        state.authenticated = false;
+      }
+    } else {
+      state.authenticated = true;
+    }
     window.addEventListener('hashchange', () => void handleLocation());
     window.addEventListener('popstate', () => void handleLocation());
     window.addEventListener('beforeunload', (event) => {
@@ -1410,6 +1796,11 @@ async function init() {
         event.returnValue = '';
       }
     });
+    if (state.authenticated === false) {
+      state.view = 'login';
+      render();
+      return;
+    }
     await handleLocation();
   } catch (error) {
     app.replaceChildren(

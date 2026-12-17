@@ -166,6 +166,37 @@ summary:focus-visible {
   background: var(--accent);
 }
 
+.top-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.user-pill {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.login-panel {
+  display: grid;
+  gap: 16px;
+  max-width: 580px;
+  margin: 60px auto 0;
+}
+
+.login-panel h1 {
+  margin: 0;
+  font-size: clamp(28px, 4vw, 42px);
+  letter-spacing: -0.04em;
+  line-height: 1.18;
+}
+
+.login-panel p {
+  margin: 0;
+  color: var(--muted);
+}
+
 .main {
   padding-top: 38px;
 }
@@ -274,6 +305,7 @@ summary:focus-visible {
 input[type="text"],
 input[type="password"],
 input[type="url"],
+input[type="number"],
 select {
   width: 100%;
   min-height: 43px;
@@ -475,6 +507,49 @@ select:focus {
   margin: 0;
   color: var(--muted);
   font-size: 12px;
+}
+
+.check-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.check-line input {
+  accent-color: var(--accent);
+}
+
+.capability-list {
+  display: grid;
+  gap: 11px;
+}
+
+.capability-card {
+  display: grid;
+  gap: 7px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #fffefb;
+  padding: 16px 17px;
+}
+
+.capability-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.capability-title strong {
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+
+.capability-card p {
+  margin: 0;
 }
 
 .form-error,

@@ -7,8 +7,9 @@
 ## 当前状态
 
 - 共享核心、四种协议适配器、离线服务和浏览器界面已经可以本地运行。
-- EdgeOne 在线适配和 new-api 登录/导航接入正在实现。
-- PostgreSQL、KV 的 EdgeOne 申请仍未完成，因此没有在真实 EdgeOne 免费套餐上验证在线额度与加密配置。
+- EdgeOne 在线控制函数、独立 Runner、new-api 一次性登录票据、管理员模型配置加密存储和基础额度检查已经实现。
+- 离线版可以打出当前平台单文件；在线部署与 PostgreSQL Data API 尚未在真实 EdgeOne 免费套餐上验证。
+- 评审模型目前可以配置，但尚未接入用户测试场景的语义评分。
 - 尚未配置许可证。
 
 完整设计见 [docs/design.md](docs/design.md)。
@@ -43,6 +44,12 @@ npm test
 
 测试覆盖四种协议的流式响应、TTFT/TPOT、缓存 usage 字段、随机素材与判定、SSRF 地址校验、超时、离线 HTTP API 和完整测试运行。也可以用构建后的程序配一个本地模拟模型服务做端到端验证。
 
+## EdgeOne 在线版
+
+`npm run build:edgeone` 生成控制端和 Runner 两个 EdgeOne Cloud Functions 入口。部署、环境变量、PostgreSQL 迁移和没验证的事项见 [docs/deployment.md](docs/deployment.md)。
+
+控制项目和 Runner 项目分开部署；Runner 不持有数据库、会话、SSO 或评审配置密钥。当前 `sql/001_init.sql` 已在真实 PostgreSQL 16 上验证建表、活跃任务限制和权限，但还没有在 EdgeOne 托管 PostgreSQL 的 Data API 上跑过。
+
 ## 离线打包
 
 ```bash
@@ -64,11 +71,14 @@ node scripts/package-offline.mjs --target=linux-x64
 src/core/        测试规范、场景生成、指标、报告、地址和连接安全
 src/protocols/   OpenAI Chat、Responses、Anthropic Messages、Gemini 原生适配
 src/offline/     本地 HTTP 服务与文件存储
-src/online/      EdgeOne 在线适配（实现中）
+src/online/      EdgeOne 控制函数、Runner、SSO、会话与加密配置
 web/             共用的浏览器界面
 assets/          已提交的视频测试素材
 test/            自动化测试与本地模拟模型服务
 docs/            方案设计
+sql/             EdgeOne PostgreSQL 迁移
+cloud-functions/ EdgeOne 控制函数打包产物
+deploy/          Runner 项目的 EdgeOne 打包产物
 ```
 
 ## 测试范围和判定口径

@@ -3,6 +3,8 @@ import { getAdapter } from '../protocols/index.js';
 import { materializeStep } from './suites.js';
 import type {
   CapabilityResult,
+  InvocationResult,
+  MaterializedStep,
   RunRecord,
   RunStep,
   RuntimePolicy,
@@ -34,6 +36,67 @@ function capabilityForFailure(step: RunStep, error: ServiceError): CapabilityRes
   };
 }
 
+export function evaluateInvocation(
+  step: RunStep,
+  material: MaterializedStep,
+  invocation: InvocationResult,
+  startedAt: string,
+  finishedAt = new Date().toISOString(),
+): StepResult {
+  const passed = material.check ? material.check(invocation.answerText) : null;
+  let capability: CapabilityResult | undefined;
+  if (material.capability) {
+    capability = passed
+      ? {
+          status: 'supported',
+          reason: 'The request was accepted and the deterministic content check passed.',
+        }
+      : {
+          status: 'inconclusive',
+          reason: 'The request was accepted but the deterministic content check did not pass.',
+        };
+  }
+
+  return {
+    status: 'completed',
+    startedAt,
+    finishedAt,
+    metrics: invocation.metrics,
+    ...(material.check
+      ? {
+          check: {
+            passed,
+            ...(material.expected !== undefined ? { expected: material.expected } : {}),
+            observed: preview(invocation.answerText),
+            method: material.checkMethod,
+          },
+        }
+      : {}),
+    ...(capability ? { capability } : {}),
+    answerPreview: preview(invocation.answerText),
+  };
+}
+
+export function evaluateFailure(
+  step: RunStep,
+  error: ServiceError,
+  startedAt: string,
+  finishedAt = new Date().toISOString(),
+): StepResult {
+  const capability = capabilityForFailure(step, error);
+  return {
+    status: error.kind === 'timeout' ? 'timeout' : 'failed',
+    startedAt,
+    finishedAt,
+    error: {
+      kind: error.kind,
+      message: error.message,
+      ...(error.httpStatus !== undefined ? { httpStatus: error.httpStatus } : {}),
+    },
+    ...(capability ? { capability } : {}),
+  };
+}
+
 export async function executeStep(
   run: RunRecord,
   step: RunStep,
@@ -46,52 +109,9 @@ export async function executeStep(
   try {
     const adapter = getAdapter(run.target.protocol);
     const invocation = await adapter.invoke(material.input, run.target, apiKey, policy);
-    const passed = material.check ? material.check(invocation.answerText) : null;
-    let capability: CapabilityResult | undefined;
-    if (material.capability) {
-      capability = passed
-        ? {
-            status: 'supported',
-            reason: 'The request was accepted and the deterministic content check passed.',
-          }
-        : {
-            status: 'inconclusive',
-            reason: 'The request was accepted but the deterministic content check did not pass.',
-          };
-    }
-
-    return {
-      status: 'completed',
-      startedAt,
-      finishedAt: new Date().toISOString(),
-      metrics: invocation.metrics,
-      ...(material.check
-        ? {
-            check: {
-              passed,
-              ...(material.expected !== undefined ? { expected: material.expected } : {}),
-              observed: preview(invocation.answerText),
-              method: material.checkMethod,
-            },
-          }
-        : {}),
-      ...(capability ? { capability } : {}),
-      answerPreview: preview(invocation.answerText),
-    };
+    return evaluateInvocation(step, material, invocation, startedAt);
   } catch (error) {
-    const serviceError = asServiceError(error);
-    const capability = capabilityForFailure(step, serviceError);
-    return {
-      status: serviceError.kind === 'timeout' ? 'timeout' : 'failed',
-      startedAt,
-      finishedAt: new Date().toISOString(),
-      error: {
-        kind: serviceError.kind,
-        message: serviceError.message,
-        ...(serviceError.httpStatus !== undefined ? { httpStatus: serviceError.httpStatus } : {}),
-      },
-      ...(capability ? { capability } : {}),
-    };
+    return evaluateFailure(step, asServiceError(error), startedAt);
   }
 }
 
