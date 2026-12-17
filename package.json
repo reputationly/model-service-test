@@ -1,0 +1,26 @@
+{
+  "name": "model-service-test",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Generic model service checks for online and offline use",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node scripts/copy-assets.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && node --test dist/test/*.test.js",
+    "start:offline": "npm run build && node dist/src/offline/server.js",
+    "build:offline": "npm run build && node scripts/package-offline.mjs"
+  },
+  "dependencies": {
+    "@edgeone/makers-pg": "^0.0.2",
+    "ipaddr.js": "^2.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "playwright": "^1.66.0",
+    "typescript": "^5.7.2"
+  }
+}

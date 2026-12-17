@@ -1,0 +1,52 @@
+import { spawnSync } from 'node:child_process';
+import { cp, mkdir, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+
+const root = process.cwd();
+const supported = new Set(['darwin-arm64', 'darwin-x64', 'linux-x64', 'linux-arm64', 'windows-x64', 'windows-arm64']);
+const requested = process.argv.find((argument) => argument.startsWith('--target='))?.slice('--target='.length);
+const hostPlatform = process.platform === 'win32' ? 'windows' : process.platform;
+const targetName = requested ?? `${hostPlatform}-${process.arch}`;
+
+if (!supported.has(targetName)) {
+  console.error(`Unsupported offline target: ${targetName}`);
+  process.exit(1);
+}
+
+const [platform, arch] = targetName.split('-');
+const outputDirectory = path.join(root, 'release', `model-service-test-${targetName}`);
+const executableName = platform === 'windows' ? 'model-service-test.exe' : 'model-service-test';
+const executablePath = path.join(outputDirectory, executableName);
+const bunTarget = `bun-${platform === 'windows' ? 'windows' : platform}-${arch}`;
+
+await rm(outputDirectory, { recursive: true, force: true });
+await mkdir(outputDirectory, { recursive: true });
+await cp(path.join(root, 'web'), path.join(outputDirectory, 'web'), { recursive: true });
+await cp(path.join(root, 'docs'), path.join(outputDirectory, 'docs'), { recursive: true });
+await cp(path.join(root, 'README.md'), path.join(outputDirectory, 'README.md'));
+await writeFile(
+  path.join(outputDirectory, 'OFFLINE-README.txt'),
+  [
+    '模型服务测试 · 离线版',
+    '',
+    `1. 运行 ${executableName}`,
+    '2. 浏览器打开终端里显示的地址（默认 http://127.0.0.1:8787）',
+    '3. 数据保存在程序同目录的 data/ 中；可用 MST_PORT、MST_DATA_DIR 修改',
+    '',
+    '这个包不需要 Node。测试目标可以直接是本机、内网或公网地址。',
+    'API Key 只保存在页面内存和当前步骤执行过程中，不写入 data/。',
+    '',
+  ].join('\n'),
+);
+
+const result = spawnSync(
+  'bun',
+  ['build', '--compile', `--target=${bunTarget}`, 'src/offline/server.ts', '--outfile', executablePath],
+  { cwd: root, stdio: 'inherit' },
+);
+if (result.error || result.status !== 0) {
+  console.error('Failed to build the offline executable.');
+  process.exit(result.status ?? 1);
+}
+
+console.log(`Offline package: ${outputDirectory}`);

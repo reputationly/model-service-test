@@ -1,0 +1,27 @@
+[
+  {
+    "id": "red_green_blue",
+    "secondColor": "绿色",
+    "aliases": ["绿色", "绿", "green"]
+  },
+  {
+    "id": "blue_yellow_purple",
+    "secondColor": "黄色",
+    "aliases": ["黄色", "黄", "yellow"]
+  },
+  {
+    "id": "green_purple_red",
+    "secondColor": "紫色",
+    "aliases": ["紫色", "紫", "purple", "violet"]
+  },
+  {
+    "id": "yellow_blue_orange",
+    "secondColor": "蓝色",
+    "aliases": ["蓝色", "蓝", "blue"]
+  },
+  {
+    "id": "purple_red_green",
+    "secondColor": "红色",
+    "aliases": ["红色", "红", "red"]
+  }
+]
