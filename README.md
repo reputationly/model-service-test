@@ -14,6 +14,8 @@
 
 完整设计见 [docs/design.md](docs/design.md)。
 
+浏览器验证截图见 [docs/screenshots](docs/screenshots/README.md)。这些截图使用本地模拟模型服务，不是 EdgeOne 真实部署。
+
 ## 本地运行
 
 需要 Node.js 20 或更高版本。
