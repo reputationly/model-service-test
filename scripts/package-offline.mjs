@@ -3,9 +3,9 @@ import { cp, mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 const root = process.cwd();
-const supported = new Set(['darwin-arm64', 'darwin-x64', 'linux-x64', 'linux-arm64', 'windows-x64', 'windows-arm64']);
+const supported = new Set(['macos-arm64', 'macos-x64', 'linux-x64', 'linux-arm64', 'windows-x64', 'windows-arm64']);
 const requested = process.argv.find((argument) => argument.startsWith('--target='))?.slice('--target='.length);
-const hostPlatform = process.platform === 'win32' ? 'windows' : process.platform;
+const hostPlatform = process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : process.platform;
 const targetName = requested ?? `${hostPlatform}-${process.arch}`;
 
 if (!supported.has(targetName)) {
@@ -17,7 +17,7 @@ const [platform, arch] = targetName.split('-');
 const outputDirectory = path.join(root, 'release', `model-service-test-${targetName}`);
 const executableName = platform === 'windows' ? 'model-service-test.exe' : 'model-service-test';
 const executablePath = path.join(outputDirectory, executableName);
-const bunTarget = `bun-${platform === 'windows' ? 'windows' : platform}-${arch}`;
+const bunTarget = `bun-${platform === 'macos' ? 'darwin' : platform === 'windows' ? 'windows' : platform}-${arch}`;
 
 await rm(outputDirectory, { recursive: true, force: true });
 await mkdir(outputDirectory, { recursive: true });

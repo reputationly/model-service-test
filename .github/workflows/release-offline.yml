@@ -30,10 +30,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - target: darwin-arm64
+          - target: macos-arm64
             os: macos-latest
             archive: tar.gz
-          - target: darwin-x64
+          - target: macos-x64
             os: macos-latest
             archive: tar.gz
           - target: windows-x64
@@ -68,7 +68,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          arch="${TARGET#darwin-}"
+          arch="${TARGET#macos-}"
           case "$(uname -m)" in
             arm64) host=arm64 ;;
             x86_64) host=x64 ;;

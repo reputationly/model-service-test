@@ -74,8 +74,8 @@ node scripts/package-offline.mjs --target=linux-x64
 
 `.github/workflows/release-offline.yml` 在推送 `v*` tag 时自动运行：
 
-- macOS arm64：`model-service-test-darwin-arm64.tar.gz`
-- macOS x64：`model-service-test-darwin-x64.tar.gz`
+- macOS arm64：`model-service-test-macos-arm64.tar.gz`
+- macOS x64：`model-service-test-macos-x64.tar.gz`
 - Windows x64：`model-service-test-windows-x64.zip`
 
 流水线会先跑 `npm test`，再分别用 Bun 编译上述目标，macOS 包在本机原生架构上做启动验证，Windows 包在 Windows runner 上做启动验证；Release 里还会上传 `SHA256SUMS.txt`。`workflow_dispatch` 只跑测试和构建，不创建 Release。

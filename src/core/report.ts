@@ -256,6 +256,15 @@ export function buildReport(run: RunRecord, capabilities: ProtocolCapabilities):
   if (run.steps.some((step) => step.result?.metrics && step.result.metrics.ttftMs === null)) {
     notes.push('至少一个步骤没有可用的流式首 token 时间，因此该步骤不参与 TTFT 和 TPOT 统计。');
   }
+  if (
+    run.steps.some(
+      (step) => step.scenario === 'text.basic' && step.result?.metrics?.outputTokensPerSecond != null,
+    )
+  ) {
+    notes.push(
+      '短问答通常只有几十个输出 token，tokens/s 受输出长度和流式分块影响较大，仅作参考；更稳定的吞吐量请看完整测试的「持续输出」场景。',
+    );
+  }
 
   const finishedAt =
     [...run.steps]
