@@ -1522,9 +1522,10 @@ async function handleStartSubmit(event) {
   }
   const checked = inspectBaseUrl(input.protocol, input.baseUrl, input.model);
   if (checked.kind === 'error') {
-    state.startError = checked.message;
+    state.startError = null;
     state.draft = { protocol: input.protocol, baseUrl: input.baseUrl, model: input.model, suite: input.suite };
     render();
+    document.querySelector('#baseUrl')?.focus();
     return;
   }
   state.draft = { protocol: input.protocol, baseUrl: input.baseUrl, model: input.model, suite: input.suite };

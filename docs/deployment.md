@@ -78,8 +78,8 @@ openssl rand -hex 32   # MST_SSO_SECRET、MST_SESSION_SECRET、MST_RUNNER_SECRET
 ## 3. new-api 接入
 
 1. new-api 环境里设置 `MST_TEST_SITE_URL` 和 `MST_SSO_SECRET`（与控制项目相同）。
-2. 部署已包含「模型测试」入口的 new-api 版本。`GET /api/model-test/start` 校验当前登录态后签发 120 秒身份票据，并跳转到测试站。
-3. 测试站 `/api/auth/callback` 校验签名后建立 HttpOnly 会话。测试站不会得到 new-api 的登录 Cookie 或长期令牌。
+2. 部署已包含「模型测试」入口的 new-api 版本。顶栏入口进入 new-api 内部路由 `/model-test`，测试站显示在该页面的 iframe 中，不再新开页签。iframe 以 `GET /api/model-test/start?embed=1` 用当前 new-api 登录态签发 120 秒身份票据，测试站 `/api/auth/callback` 建立 HttpOnly 会话后回到嵌入视图（`/?embed=1#/new`）。
+3. 测试站 `/api/auth/callback` 校验签名后建立 HttpOnly 会话。测试站不会得到 new-api 的登录 Cookie 或长期令牌。嵌入页面不显示独立站点的“退出/管理员”标识；每次进入都按当前 new-api 账号重新建立测试会话，切换账号会重新加载 iframe，历史记录按用户编号隔离。
 4. 管理员在「系统设置 → 运营设置 → 顶栏管理」开启「模型测试」。旧配置缺省时开关为关闭，管理员开启后才显示给登录用户。
 
 ## 4. 浏览器本地数据
