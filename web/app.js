@@ -628,6 +628,7 @@ function renderNewView() {
       help.textContent = checked.message;
       help.dataset.kind = checked.kind;
     }
+    baseUrlInput.setAttribute('aria-invalid', checked.kind === 'error' ? 'true' : 'false');
     const counts = stepCounts(selected);
     const quickCount = form.querySelector('#quick-count');
     const fullCount = form.querySelector('#full-count');
@@ -1523,9 +1524,10 @@ async function handleStartSubmit(event) {
   const checked = inspectBaseUrl(input.protocol, input.baseUrl, input.model);
   if (checked.kind === 'error') {
     state.startError = null;
-    state.draft = { protocol: input.protocol, baseUrl: input.baseUrl, model: input.model, suite: input.suite };
-    render();
-    document.querySelector('#baseUrl')?.focus();
+    document.querySelector('#test-form .form-error')?.remove();
+    const urlInput = document.querySelector('#baseUrl');
+    urlInput?.setAttribute('aria-invalid', 'true');
+    urlInput?.focus();
     return;
   }
   state.draft = { protocol: input.protocol, baseUrl: input.baseUrl, model: input.model, suite: input.suite };
