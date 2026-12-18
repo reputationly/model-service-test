@@ -29,9 +29,10 @@ await writeFile(
   [
     '模型测试 · 离线版',
     '',
-    `1. 运行 ${executableName}`,
-    '2. 浏览器打开终端里显示的地址（默认 http://127.0.0.1:8787）',
-    '3. 数据保存在程序同目录的 data/ 中；可用 MST_PORT、MST_DATA_DIR 修改',
+    `1. 双击运行 ${executableName}，会打开模型测试窗口，不需要手动打开浏览器`,
+    '2. 关闭窗口或点页面右上角“退出离线版”即可退出；数据仍保存在 data/ 中',
+    '3. 数据默认保存在程序同目录的 data/；可用 MST_PORT、MST_DATA_DIR 修改',
+    '4. Windows 10 如果窗口没有打开，请安装 Microsoft Edge WebView2 Runtime',
     '',
     '这个包不需要 Node。测试目标可以直接是本机、内网或公网地址。',
     'API Key 只保存在页面内存和当前步骤执行过程中，不写入 data/。',
@@ -43,11 +44,17 @@ await writeFile(
   ].join('\n'),
 );
 
-const result = spawnSync(
-  'bun',
-  ['build', '--compile', `--target=${bunTarget}`, 'src/offline/server.ts', '--outfile', executablePath],
-  { cwd: root, stdio: 'inherit' },
-);
+const desktopTarget = platform === 'macos' || platform === 'windows';
+const compileArgs = [
+  'build',
+  '--compile',
+  `--target=${bunTarget}`,
+  ...(desktopTarget ? ['src/offline/desktop.js', 'src/offline/worker-boot.js'] : ['src/offline/server.ts']),
+  '--outfile',
+  executablePath,
+];
+if (platform === 'windows') compileArgs.push('--windows-hide-console');
+const result = spawnSync('bun', compileArgs, { cwd: root, stdio: 'inherit' });
 if (result.error || result.status !== 0) {
   console.error('Failed to build the offline executable.');
   process.exit(result.status ?? 1);

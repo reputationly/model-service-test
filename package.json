@@ -1,6 +1,6 @@
 {
   "name": "model-service-test",
-  "version": "0.2.8",
+  "version": "0.2.9",
   "private": true,
   "type": "module",
   "description": "Generic model service checks for online and offline use",
@@ -16,7 +16,8 @@
     "build:edgeone": "npm run build && node scripts/build-edgeone.mjs"
   },
   "dependencies": {
-    "ipaddr.js": "^2.2.0"
+    "ipaddr.js": "^2.2.0",
+    "webview-bun": "2.4.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",

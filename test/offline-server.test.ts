@@ -133,3 +133,35 @@ test('offline API can create, run and report a test without persisting API keys'
     await rm(dataDirectory, { recursive: true, force: true });
   }
 });
+
+test('offline desktop quit endpoint only accepts the local page', async () => {
+  const dataDirectory = await mkdtemp(path.join(tmpdir(), 'mst-quit-test-'));
+  let quitCalls = 0;
+  const instance = await createOfflineServer({
+    dataDirectory,
+    webDirectory: path.resolve('web'),
+    policy,
+    onQuit: () => {
+      quitCalls += 1;
+    },
+  });
+  try {
+    const rejected = await fetch(`${instance.url}/api/app/quit`, {
+      method: 'POST',
+      headers: { origin: 'https://evil.example' },
+    });
+    assert.equal(rejected.status, 403);
+    assert.equal(quitCalls, 0);
+
+    const accepted = await fetch(`${instance.url}/api/app/quit`, {
+      method: 'POST',
+      headers: { origin: instance.url },
+    });
+    assert.equal(accepted.status, 200);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(quitCalls, 1);
+  } finally {
+    await instance.close();
+    await rm(dataDirectory, { recursive: true, force: true });
+  }
+});

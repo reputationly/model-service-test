@@ -26,7 +26,9 @@ npm install
 npm run start:offline
 ```
 
-打开终端显示的地址，默认是 <http://127.0.0.1:8787>。数据默认保存在当前目录的 `data/`，不会保存用户 API Key。
+源码方式启动后会自动打开默认浏览器，地址默认是 <http://127.0.0.1:8787>；如果浏览器没有自动弹出，可手动打开终端显示的地址。Windows 与 macOS 的离线发布包会使用系统 WebView 打开独立窗口，不弹出命令行窗口，也不需要复制地址。数据默认保存在当前目录的 `data/`，不会保存用户 API Key。
+
+Windows 离线包使用系统自带的 WebView2 控件；Windows 11 默认可用，部分 Windows 10 机器需要安装 Microsoft Edge WebView2 Runtime。页面右上角有“退出离线版”按钮，也可以直接关闭窗口。
 
 可用环境变量：
 
@@ -34,6 +36,7 @@ npm run start:offline
 |---|---|---|
 | `MST_PORT` | `8787` | 本地服务端口，只监听 `127.0.0.1` |
 | `MST_DATA_DIR` | `data/` | 测试记录目录 |
+| `MST_NO_OPEN` | 未设置 | 设为 `1` 时启动不自动打开浏览器 |
 | `MST_TIMEOUT_MS` | `110000` | 单次上游请求的超时，上限 120 秒 |
 | `MST_WEB_DIR` | 自动寻找 | 前端静态文件目录 |
 

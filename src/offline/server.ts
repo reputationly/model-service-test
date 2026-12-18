@@ -4,6 +4,7 @@ import { mkdir } from 'node:fs/promises';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { spawn } from 'node:child_process';
 import { buildReport } from '../core/report.js';
 import { executeStep, shouldAbortAfterStep } from '../core/runner.js';
 import {
@@ -19,7 +20,7 @@ import { PROTOCOL_CAPABILITIES, getAdapter } from '../protocols/index.js';
 import { LocalRunStore } from './store.js';
 
 const APP_NAME = '模型测试';
-const APP_VERSION = '0.2.8';
+const APP_VERSION = '0.2.9';
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -175,6 +176,8 @@ export interface OfflineServerOptions {
   policy: RuntimePolicy;
   host?: string;
   port?: number;
+  /** Called after a local browser request has acknowledged the quit action. */
+  onQuit?: () => void;
 }
 
 export interface OfflineServer {
@@ -198,6 +201,16 @@ export async function createOfflineServer(options: OfflineServerOptions): Promis
 
       if (pathname === '/api/config' && method === 'GET') {
         sendJson(response, 200, buildOfflineConfig(options.policy));
+        return;
+      }
+
+      if (pathname === '/api/app/quit' && method === 'POST') {
+        const origin = request.headers.origin;
+        if (origin && origin !== `http://${request.headers.host ?? ''}`) {
+          throw new HttpError(403, 'forbidden', '不能从外部页面退出离线版。');
+        }
+        response.once('finish', () => setImmediate(() => options.onQuit?.()));
+        sendJson(response, 200, { ok: true });
         return;
       }
 
@@ -322,7 +335,19 @@ export async function createOfflineServer(options: OfflineServerOptions): Promis
     }
   });
 
-  await new Promise<void>((resolve) => server.listen(options.port ?? 0, options.host ?? '127.0.0.1', resolve));
+  await new Promise<void>((resolve, reject) => {
+    const onError = (error: Error) => {
+      server.off('listening', onListening);
+      reject(error);
+    };
+    const onListening = () => {
+      server.off('error', onError);
+      resolve();
+    };
+    server.once('error', onError);
+    server.once('listening', onListening);
+    server.listen(options.port ?? 0, options.host ?? '127.0.0.1');
+  });
   const port = (server.address() as AddressInfo).port;
   return {
     server,
@@ -360,7 +385,7 @@ async function serveStatic(
   else response.end(content);
 }
 
-function offlinePolicyFromEnv(): RuntimePolicy {
+export function offlinePolicyFromEnv(): RuntimePolicy {
   const timeout = Number(process.env.MST_TIMEOUT_MS ?? 110000);
   return {
     allowPrivateNetwork: true,
@@ -371,7 +396,7 @@ function offlinePolicyFromEnv(): RuntimePolicy {
   };
 }
 
-async function main(): Promise<void> {
+export async function main(): Promise<void> {
   const bundledRuntime = Boolean((process.versions as Record<string, string | undefined>).bun);
   const appRoot = bundledRuntime ? path.dirname(process.execPath) : process.cwd();
   const webDirectory =
@@ -381,17 +406,77 @@ async function main(): Promise<void> {
       : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../web'));
   const dataDirectory = process.env.MST_DATA_DIR ?? path.join(appRoot, 'data');
   const port = Number(process.env.MST_PORT ?? 8787);
-  const instance = await createOfflineServer({
+  let instance: OfflineServer | undefined;
+  let shuttingDown = false;
+  const shutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    const forcedExit = setTimeout(() => process.exit(0), 1000);
+    forcedExit.unref();
+    void instance
+      ?.close()
+      .then(() => process.exit(0))
+      .catch(() => process.exit(1));
+  };
+  const serverOptions = {
     dataDirectory,
     webDirectory,
     policy: offlinePolicyFromEnv(),
-    port: Number.isFinite(port) ? port : 8787,
-  });
+    onQuit: shutdown,
+  };
+  try {
+    instance = await createOfflineServer({
+      ...serverOptions,
+      port: Number.isFinite(port) ? port : 8787,
+    });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error;
+    if (await isExistingOfflineServer(port)) {
+      openBrowser(`http://127.0.0.1:${port}`);
+      return;
+    }
+    instance = await createOfflineServer({ ...serverOptions, port: 0 });
+  }
+  openBrowser(instance.url);
   console.log(`模型测试离线版：${instance.url}`);
   console.log(`数据目录：${dataDirectory}`);
-  process.once('SIGINT', () => {
-    void instance.close().then(() => process.exit(0));
-  });
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
+}
+
+function openBrowser(url: string): void {
+  if (process.env.MST_NO_OPEN === '1') return;
+  let command: string;
+  let args: string[];
+  if (process.platform === 'win32') {
+    command = 'cmd.exe';
+    args = ['/d', '/c', 'start', '', url];
+  } else if (process.platform === 'darwin') {
+    command = 'open';
+    args = [url];
+  } else {
+    command = 'xdg-open';
+    args = [url];
+  }
+  try {
+    const child = spawn(command, args, { detached: true, stdio: 'ignore', windowsHide: true });
+    child.on('error', () => {});
+    child.unref();
+  } catch {
+    // The URL is still printed for terminals where opening a browser is unavailable.
+  }
+}
+
+async function isExistingOfflineServer(port: number): Promise<boolean> {
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/api/config`, {
+      signal: AbortSignal.timeout(1500),
+    });
+    const config = (await response.json()) as { mode?: unknown; appName?: unknown };
+    return config.mode === 'offline' && config.appName === APP_NAME;
+  } catch {
+    return false;
+  }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

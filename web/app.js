@@ -362,6 +362,14 @@ function renderHeader(active) {
       'div',
       { class: 'top-actions' },
       offlineDownloadLink(),
+      !isOnline()
+        ? h('button', {
+            class: 'button button-quiet',
+            type: 'button',
+            text: '退出离线版',
+            onclick: () => void quitOffline(),
+          })
+        : null,
       state.user
         ? h('span', { class: 'user-pill', text: state.user.isAdmin ? '管理员' : `用户 #${state.user.id}` })
         : null,
@@ -1669,6 +1677,38 @@ async function logout() {
   } finally {
     window.location.reload();
   }
+}
+
+async function quitOffline() {
+  if (!window.confirm('退出离线版？已保存的测试记录会保留在 data 目录。')) return;
+  if (typeof window.mstDesktopQuit === 'function') {
+    await window.mstDesktopQuit();
+    return;
+  }
+  try {
+    await fetch('/api/app/quit', { method: 'POST' });
+  } catch {
+    window.alert('无法通知离线服务退出，请关闭终端窗口。');
+    return;
+  }
+  app.replaceChildren(
+    h(
+      'div',
+      { class: 'app-shell' },
+      h(
+        'main',
+        { class: 'main' },
+        h(
+          'section',
+          { class: 'panel login-panel' },
+          h('h1', { text: '离线版已退出' }),
+          h('p', {
+            text: '已保存的测试记录会保留在 data 目录。现在可以关闭这个页面，下次打开应用还能继续使用这些记录。',
+          }),
+        ),
+      ),
+    ),
+  );
 }
 
 function sleep(ms) {
