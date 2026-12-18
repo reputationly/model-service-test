@@ -40,7 +40,7 @@ import {
 } from './runner.js';
 
 const APP_NAME = '模型服务测试';
-const APP_VERSION = '0.2.2';
+const APP_VERSION = '0.2.3';
 const MAX_CLIENT_BODY_BYTES = 1024 * 1024;
 const CLIENT_RESULT_STATUSES = new Set(['completed', 'failed', 'timeout', 'skipped', 'cancelled']);
 const DEFAULT_OFFLINE_DOWNLOAD_URL = 'https://github.com/reputationly/model-service-test/releases/latest';
@@ -55,6 +55,7 @@ export type OnlineEnv = RunnerEnv & {
   MST_ALLOWED_USER_IDS?: string;
   MST_ALLOW_ALL_USERS?: string;
   MST_OFFLINE_DOWNLOAD_URL?: string;
+  MST_PUBLIC_ORIGIN?: string;
 };
 
 export interface RunnerHttpResult {
@@ -165,11 +166,51 @@ function requireAccess(user: SessionUser, env: OnlineEnv): void {
   }
 }
 
-function assertSameOrigin(request: Request): void {
+function hostnameFrom(value: string | null | undefined): string | null {
+  if (!value) return null;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return parsed.hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+function assertSameOrigin(request: Request, env: OnlineEnv): void {
   if (!['POST', 'DELETE', 'PATCH', 'PUT'].includes(request.method)) return;
   const origin = request.headers.get('origin');
   if (!origin) return;
-  if (origin !== new URL(request.url).origin) {
+  let originHostname: string | null = null;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      originHostname = parsed.hostname.toLowerCase();
+    }
+  } catch {
+    originHostname = null;
+  }
+  if (!originHostname) {
+    throw new OnlineHttpError(403, 'bad_origin', '不接受跨站写请求。');
+  }
+
+  // EdgeOne can rewrite request.url to an internal host when the public request
+  // arrives through a custom domain. Accept the public host supplied by the
+  // proxy, an explicit configured origin, or the browser's same-origin hint.
+  if (request.headers.get('sec-fetch-site') === 'same-origin') return;
+  const allowedHosts = new Set<string>();
+  const urlHostname = hostnameFrom(request.url);
+  if (urlHostname) allowedHosts.add(urlHostname);
+  for (const name of ['host', 'x-forwarded-host', 'x-original-host']) {
+    const raw = request.headers.get(name);
+    if (!raw) continue;
+    const first = raw.split(',')[0]?.trim();
+    const host = hostnameFrom(first ? `https://${first}` : null);
+    if (host) allowedHosts.add(host);
+  }
+  const configuredHostname = hostnameFrom(env.MST_PUBLIC_ORIGIN);
+  if (configuredHostname) allowedHosts.add(configuredHostname);
+  if (!allowedHosts.has(originHostname)) {
     throw new OnlineHttpError(403, 'bad_origin', '不接受跨站写请求。');
   }
 }
@@ -369,7 +410,7 @@ export function createOnlineHandler(options: OnlineHandlerOptions): (request: Re
       const url = new URL(request.url);
       const path = url.pathname;
       const method = request.method.toUpperCase();
-      assertSameOrigin(request);
+      assertSameOrigin(request, env);
 
       if (path === '/api/config' && method === 'GET') {
         return json(onlineConfig(env));

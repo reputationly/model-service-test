@@ -19,7 +19,7 @@ import { PROTOCOL_CAPABILITIES, getAdapter } from '../protocols/index.js';
 import { LocalRunStore } from './store.js';
 
 const APP_NAME = '模型服务测试';
-const APP_VERSION = '0.2.2';
+const APP_VERSION = '0.2.3';
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',

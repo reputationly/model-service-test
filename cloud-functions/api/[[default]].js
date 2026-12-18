@@ -3109,7 +3109,7 @@ function runnerErrorFromPayload(payload) {
 
 // src/online/handler.ts
 var APP_NAME = "模型服务测试";
-var APP_VERSION = "0.2.2";
+var APP_VERSION = "0.2.3";
 var MAX_CLIENT_BODY_BYTES = 1024 * 1024;
 var CLIENT_RESULT_STATUSES = new Set(["completed", "failed", "timeout", "skipped", "cancelled"]);
 var DEFAULT_OFFLINE_DOWNLOAD_URL = "https://github.com/reputationly/model-service-test/releases/latest";
@@ -3184,13 +3184,55 @@ function requireAccess(user, env) {
     throw new OnlineHttpError(403, "not_invited", "当前在线测试为邀请制，你的 new-api 账号还没有测试资格。");
   }
 }
-function assertSameOrigin(request) {
+function hostnameFrom(value) {
+  if (!value)
+    return null;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:")
+      return null;
+    return parsed.hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+function assertSameOrigin(request, env) {
   if (!["POST", "DELETE", "PATCH", "PUT"].includes(request.method))
     return;
   const origin = request.headers.get("origin");
   if (!origin)
     return;
-  if (origin !== new URL(request.url).origin) {
+  let originHostname = null;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      originHostname = parsed.hostname.toLowerCase();
+    }
+  } catch {
+    originHostname = null;
+  }
+  if (!originHostname) {
+    throw new OnlineHttpError(403, "bad_origin", "不接受跨站写请求。");
+  }
+  if (request.headers.get("sec-fetch-site") === "same-origin")
+    return;
+  const allowedHosts = new Set;
+  const urlHostname = hostnameFrom(request.url);
+  if (urlHostname)
+    allowedHosts.add(urlHostname);
+  for (const name of ["host", "x-forwarded-host", "x-original-host"]) {
+    const raw = request.headers.get(name);
+    if (!raw)
+      continue;
+    const first = raw.split(",")[0]?.trim();
+    const host = hostnameFrom(first ? `https://${first}` : null);
+    if (host)
+      allowedHosts.add(host);
+  }
+  const configuredHostname = hostnameFrom(env.MST_PUBLIC_ORIGIN);
+  if (configuredHostname)
+    allowedHosts.add(configuredHostname);
+  if (!allowedHosts.has(originHostname)) {
     throw new OnlineHttpError(403, "bad_origin", "不接受跨站写请求。");
   }
 }
@@ -3369,7 +3411,7 @@ function createOnlineHandler(options) {
       const url = new URL(request.url);
       const path = url.pathname;
       const method = request.method.toUpperCase();
-      assertSameOrigin(request);
+      assertSameOrigin(request, env);
       if (path === "/api/config" && method === "GET") {
         return json(onlineConfig(env));
       }

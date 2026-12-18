@@ -323,6 +323,26 @@ test('offline download URL can be overridden from the EdgeOne environment and re
   }
 });
 
+test('same-origin check accepts the public custom domain after EdgeOne rewrites request.url', async () => {
+  const handler = createOnlineHandler({ env: onlineEnv() });
+  const post = (origin: string, extra: Record<string, string> = {}) =>
+    new Request('https://internal-function.example/api/test/start', {
+      method: 'POST',
+      headers: { origin, ...extra },
+    });
+
+  const proxied = await handler(post('https://public.example', { 'x-forwarded-host': 'public.example' }));
+  assert.equal(proxied.status, 401);
+  const browserHint = await handler(post('https://public.example', { 'sec-fetch-site': 'same-origin' }));
+  assert.equal(browserHint.status, 401);
+  const evil = await handler(post('https://evil.example', { 'x-forwarded-host': 'public.example' }));
+  assert.equal(evil.status, 403);
+  const configured = createOnlineHandler({
+    env: onlineEnv({ MST_PUBLIC_ORIGIN: 'https://public.example' }),
+  });
+  assert.equal((await configured(post('https://public.example'))).status, 401);
+});
+
 test('default access is admins only, allowlist IDs work, and an explicit allow-all opens it', async () => {
   const upstream = await startMockServer(smartOpenAIChatResponse);
   const origin = 'https://test.example';

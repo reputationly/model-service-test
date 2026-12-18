@@ -45,11 +45,14 @@ openssl rand -hex 32   # MST_SSO_SECRET、MST_SESSION_SECRET、MST_RUNNER_SECRET
 | `MST_NEW_API_URL` | 否 | 是 | 否 |
 | `MST_RUNNER_SECRET` | 否 | 是 | 是 |
 | `MST_RUNNER_URL` | 否 | 是 | 否 |
+| `MST_PUBLIC_ORIGIN` | 否 | 建议 | 否 |
 | `MST_ALLOWED_USER_IDS` | 否 | 可填 | 否 |
 | `MST_ALLOW_ALL_USERS` | 否 | 可填 | 否 |
 | `MST_OFFLINE_DOWNLOAD_URL` | 否 | 可填 | 否 |
 
 `MST_TEST_SITE_URL` 是控制项目的页面根地址，例如 `https://modeltest.example.com`；`MST_NEW_API_URL` 是 new-api 根地址，例如 `https://api.example.com`。
+
+`MST_PUBLIC_ORIGIN` 填控制站的正式 HTTPS 地址，例如 `https://testmaas.ovaijisuan.com`。EdgeOne 自定义域名转发时可能改写 `request.url` 的内部主机名；写请求的同源校验会接受浏览器的 `Sec-Fetch-Site: same-origin`、代理的 Host / X-Forwarded-Host，或这个显式配置的地址。建议明确填写。
 
 ### 离线版下载按钮
 
