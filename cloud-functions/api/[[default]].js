@@ -3109,9 +3109,10 @@ function runnerErrorFromPayload(payload) {
 
 // src/online/handler.ts
 var APP_NAME = "模型服务测试";
-var APP_VERSION = "0.2.1";
+var APP_VERSION = "0.2.2";
 var MAX_CLIENT_BODY_BYTES = 1024 * 1024;
 var CLIENT_RESULT_STATUSES = new Set(["completed", "failed", "timeout", "skipped", "cancelled"]);
+var DEFAULT_OFFLINE_DOWNLOAD_URL = "https://github.com/reputationly/model-service-test/releases/latest";
 
 class OnlineHttpError extends Error {
   status;
@@ -3236,6 +3237,20 @@ async function readJson(request) {
 function onlineConfig(env) {
   const policy = runnerPolicyFromEnv(env);
   const newApiBase = env.MST_NEW_API_URL?.replace(/\/+$/, "");
+  let offlineDownloadUrl = DEFAULT_OFFLINE_DOWNLOAD_URL;
+  if (env.MST_OFFLINE_DOWNLOAD_URL !== undefined) {
+    const configured = env.MST_OFFLINE_DOWNLOAD_URL.trim();
+    if (!configured || configured.toLowerCase() === "off") {
+      offlineDownloadUrl = null;
+    } else {
+      try {
+        const parsed = new URL(configured);
+        offlineDownloadUrl = parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.toString() : null;
+      } catch {
+        offlineDownloadUrl = null;
+      }
+    }
+  }
   return {
     appName: APP_NAME,
     version: APP_VERSION,
@@ -3252,6 +3267,7 @@ function onlineConfig(env) {
       sessions: true,
       invite: true
     },
+    offlineDownloadUrl,
     policy: {
       allowPrivateNetwork: false,
       allowInsecureHttp: policy.allowInsecureHttp,

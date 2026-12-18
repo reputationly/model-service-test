@@ -47,8 +47,19 @@ openssl rand -hex 32   # MST_SSO_SECRET、MST_SESSION_SECRET、MST_RUNNER_SECRET
 | `MST_RUNNER_URL` | 否 | 是 | 否 |
 | `MST_ALLOWED_USER_IDS` | 否 | 可填 | 否 |
 | `MST_ALLOW_ALL_USERS` | 否 | 可填 | 否 |
+| `MST_OFFLINE_DOWNLOAD_URL` | 否 | 可填 | 否 |
 
 `MST_TEST_SITE_URL` 是控制项目的页面根地址，例如 `https://modeltest.example.com`；`MST_NEW_API_URL` 是 new-api 根地址，例如 `https://api.example.com`。
+
+### 离线版下载按钮
+
+控制项目的页面、登录页、邀请提示和开始测试页都会显示“下载离线版”按钮。链接来自 `/api/config` 的 `offlineDownloadUrl`，每次请求都会读取 EdgeOne 控制项目的 `MST_OFFLINE_DOWNLOAD_URL`：
+
+- 不设置：默认指向 `https://github.com/reputationly/model-service-test/releases/latest`，始终是当前最新 Release；
+- 设置成任意 HTTP(S) URL：按钮指向该地址，可以换成自己的镜像或固定版本；
+- 设置成 `off` 或空字符串：隐藏按钮；非 HTTP(S) 地址也会隐藏。
+
+修改这个变量后刷新站点或按 EdgeOne 要求重新部署项目，不需要改代码。按钮新窗口打开，不占用当前测试页。
 
 ### 邀请名单
 

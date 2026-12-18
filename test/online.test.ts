@@ -200,6 +200,10 @@ test('online flow is stateless, invite-gated and never stores a server-side run'
     assert.equal(config.features.quota, false);
     assert.equal(config.features.adminCapabilities, false);
     assert.equal(config.loginUrl, 'https://newapi.example/api/model-test/start');
+    assert.equal(
+      config.offlineDownloadUrl,
+      'https://github.com/reputationly/model-service-test/releases/latest',
+    );
 
     const session = (await (await handler(request('/api/auth/session', { cookie }))).json()) as Record<string, any>;
     assert.equal(session.user.id, '42');
@@ -301,6 +305,21 @@ test('online flow is stateless, invite-gated and never stores a server-side run'
     assert.equal((await handler(request('/api/admin/capabilities', { cookie }))).status, 404);
   } finally {
     await upstream.close();
+  }
+});
+
+test('offline download URL can be overridden from the EdgeOne environment and rejects unsafe schemes', async () => {
+  const origin = 'https://test.example';
+  const configured = createOnlineHandler({
+    env: onlineEnv({ MST_OFFLINE_DOWNLOAD_URL: 'https://mirror.example/mst/latest.zip' }),
+  });
+  const config = (await (await configured(makeRequest(origin)('/api/config'))).json()) as Record<string, any>;
+  assert.equal(config.offlineDownloadUrl, 'https://mirror.example/mst/latest.zip');
+
+  for (const value of ['off', '', 'javascript:alert(1)', 'not a URL']) {
+    const handler = createOnlineHandler({ env: onlineEnv({ MST_OFFLINE_DOWNLOAD_URL: value }) });
+    const result = (await (await handler(makeRequest(origin)('/api/config'))).json()) as Record<string, any>;
+    assert.equal(result.offlineDownloadUrl, null);
   }
 });
 

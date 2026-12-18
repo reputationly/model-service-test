@@ -17,3 +17,5 @@
 - `online-report.png`：在线版完成测试后的报告
 - `online-history.png`：在线版的浏览器本地历史
 - `online-resume.png`：刷新后从浏览器本地半成品继续测试的提示
+
+在线版页头和侧栏的“下载离线版”按钮读取 `offlineDownloadUrl`（来自 EdgeOne 环境变量 `MST_OFFLINE_DOWNLOAD_URL`）；截图使用默认地址，即项目最新 GitHub Release。

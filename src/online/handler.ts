@@ -40,9 +40,10 @@ import {
 } from './runner.js';
 
 const APP_NAME = '模型服务测试';
-const APP_VERSION = '0.2.1';
+const APP_VERSION = '0.2.2';
 const MAX_CLIENT_BODY_BYTES = 1024 * 1024;
 const CLIENT_RESULT_STATUSES = new Set(['completed', 'failed', 'timeout', 'skipped', 'cancelled']);
+const DEFAULT_OFFLINE_DOWNLOAD_URL = 'https://github.com/reputationly/model-service-test/releases/latest';
 
 export type OnlineEnv = RunnerEnv & {
   MST_NEW_API_URL?: string;
@@ -53,6 +54,7 @@ export type OnlineEnv = RunnerEnv & {
   MST_COOKIE_SECURE?: string;
   MST_ALLOWED_USER_IDS?: string;
   MST_ALLOW_ALL_USERS?: string;
+  MST_OFFLINE_DOWNLOAD_URL?: string;
 };
 
 export interface RunnerHttpResult {
@@ -216,6 +218,20 @@ async function readJson(request: Request): Promise<Record<string, unknown>> {
 function onlineConfig(env: OnlineEnv) {
   const policy = runnerPolicyFromEnv(env);
   const newApiBase = env.MST_NEW_API_URL?.replace(/\/+$/, '');
+  let offlineDownloadUrl: string | null = DEFAULT_OFFLINE_DOWNLOAD_URL;
+  if (env.MST_OFFLINE_DOWNLOAD_URL !== undefined) {
+    const configured = env.MST_OFFLINE_DOWNLOAD_URL.trim();
+    if (!configured || configured.toLowerCase() === 'off') {
+      offlineDownloadUrl = null;
+    } else {
+      try {
+        const parsed = new URL(configured);
+        offlineDownloadUrl = parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.toString() : null;
+      } catch {
+        offlineDownloadUrl = null;
+      }
+    }
+  }
   return {
     appName: APP_NAME,
     version: APP_VERSION,
@@ -232,6 +248,7 @@ function onlineConfig(env: OnlineEnv) {
       sessions: true,
       invite: true,
     },
+    offlineDownloadUrl,
     policy: {
       allowPrivateNetwork: false,
       allowInsecureHttp: policy.allowInsecureHttp,

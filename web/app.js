@@ -275,6 +275,18 @@ function modeLabel() {
   return state.config?.mode === 'offline' ? '本地离线 · 可访问内网' : '在线版';
 }
 
+function offlineDownloadLink(label = '下载离线版', className = 'button button-quiet') {
+  const href = state.config?.offlineDownloadUrl;
+  if (!href) return null;
+  return h('a', {
+    class: className,
+    href,
+    target: '_blank',
+    rel: 'noopener noreferrer',
+    text: label,
+  });
+}
+
 function clearTicker() {
   if (state.ticker !== null) {
     window.clearInterval(state.ticker);
@@ -342,6 +354,7 @@ function renderHeader(active) {
     h(
       'div',
       { class: 'top-actions' },
+      offlineDownloadLink(),
       state.user
         ? h('span', { class: 'user-pill', text: state.user.isAdmin ? '管理员' : `用户 #${state.user.id}` })
         : null,
@@ -406,6 +419,7 @@ function renderAccessDeniedView() {
       'div',
       { class: 'actions' },
       h('button', { class: 'button', type: 'button', text: '退出登录', onclick: () => void logout() }),
+      offlineDownloadLink(),
     ),
   );
 }
@@ -424,6 +438,7 @@ function renderLoginView() {
       'div',
       { class: 'actions' },
       h('a', { class: 'button button-primary', href: loginUrl, text: '使用 new-api 账号登录' }),
+      offlineDownloadLink(),
     ),
     h('p', { class: 'inline-note', text: '登录后会回到测试站。API Key 不会传给 new-api，也不会被测试站保存。' }),
   );
@@ -632,6 +647,15 @@ function renderNewView() {
               : '可以直接访问 localhost 和内网地址。协议无法表达的能力会标为不适用，不会拿文字回答冒充多模态。',
           }),
         ),
+        state.config.offlineDownloadUrl
+          ? h(
+              'div',
+              { class: 'note-box' },
+              h('strong', { text: '离线版' }),
+              h('p', { text: '不想在线登录时，也可以下载在本机运行的离线版；支持 localhost 和内网地址。' }),
+              offlineDownloadLink(),
+            )
+          : null,
         h(
           'div',
           { class: 'note-box' },

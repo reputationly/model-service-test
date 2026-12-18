@@ -53,6 +53,8 @@ npm test
 
 控制项目只持有 SSO、会话和 Runner 服务密钥；Runner 不持有 SSO、会话、new-api 令牌或任何数据库密钥。浏览器持有 Run 状态，控制函数每次从 `id + seed` 重建步骤计划后只执行下一步，没有服务端历史。默认只允许 new-api 管理员，通过 `MST_ALLOWED_USER_IDS` 添加邀请名单。
 
+在线版页头、登录页、邀请提示和开始测试页都有“下载离线版”入口。默认指向本仓库最新 GitHub Release，可用 EdgeOne 控制项目的 `MST_OFFLINE_DOWNLOAD_URL` 改成镜像或固定版本；设为 `off` 可隐藏。页面通过 `/api/config` 的 `offlineDownloadUrl` 读取，改后刷新站点即可。
+
 ## 离线打包
 
 ```bash
@@ -78,7 +80,7 @@ node scripts/package-offline.mjs --target=linux-x64
 
 流水线会先跑 `npm test`，再分别用 Bun 编译上述目标，macOS 包在本机原生架构上做启动验证，Windows 包在 Windows runner 上做启动验证；Release 里还会上传 `SHA256SUMS.txt`。`workflow_dispatch` 只跑测试和构建，不创建 Release。
 
-发布新版本时把 `package.json` 中的版本号、`src/offline/server.ts` 的 `APP_VERSION` 与 tag 对齐，例如 `v0.2.1`：
+发布新版本时把 `package.json` 中的版本号、`src/offline/server.ts` 的 `APP_VERSION` 与 tag 对齐，例如 `v0.2.2`：
 
 ```bash
 git tag v0.2.0
