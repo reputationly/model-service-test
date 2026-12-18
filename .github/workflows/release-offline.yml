@@ -1,0 +1,155 @@
+name: Release offline apps
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: test
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: darwin-arm64
+            os: macos-latest
+            archive: tar.gz
+          - target: darwin-x64
+            os: macos-latest
+            archive: tar.gz
+          - target: windows-x64
+            os: windows-latest
+            archive: zip
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - run: npm ci
+      - run: npm run build
+      - name: Build offline executable
+        shell: bash
+        run: node scripts/package-offline.mjs --target="$TARGET"
+      - name: Archive macOS package
+        if: runner.os == 'macOS'
+        shell: bash
+        run: tar -czf "release/model-service-test-${TARGET}.tar.gz" -C release "model-service-test-${TARGET}"
+      - name: Archive Windows package
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive -Path "release/model-service-test-$env:TARGET" -DestinationPath "release/model-service-test-$env:TARGET.zip" -Force
+      - name: Smoke test macOS package
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          arch="${TARGET#darwin-}"
+          case "$(uname -m)" in
+            arm64) host=arm64 ;;
+            x86_64) host=x64 ;;
+            *) host=unknown ;;
+          esac
+          if [ "$arch" != "$host" ]; then
+            file "release/model-service-test-$TARGET/model-service-test"
+            echo "Cross-compiled $TARGET on $(uname -m); skipped native smoke test."
+            exit 0
+          fi
+          MST_PORT=18787 MST_DATA_DIR="$RUNNER_TEMP/mst-data" \
+            "release/model-service-test-$TARGET/model-service-test" > "$RUNNER_TEMP/mst.log" 2>&1 &
+          pid=$!
+          trap 'kill $pid 2>/dev/null || true' EXIT
+          ok=0
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18787/api/config > "$RUNNER_TEMP/mst-config.json"; then
+              ok=1
+              break
+            fi
+            sleep 0.5
+          done
+          cat "$RUNNER_TEMP/mst.log" || true
+          test "$ok" = 1
+          grep -q '"mode":"offline"' "$RUNNER_TEMP/mst-config.json"
+      - name: Smoke test Windows package
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path "release/model-service-test-$env:TARGET/model-service-test.exe").Path
+          $env:MST_PORT = "18787"
+          $env:MST_DATA_DIR = Join-Path $env:RUNNER_TEMP "mst-data"
+          $p = Start-Process -FilePath $exe -PassThru
+          try {
+            $ok = $false
+            for ($i = 0; $i -lt 30; $i++) {
+              try {
+                $cfg = Invoke-RestMethod -Uri "http://127.0.0.1:18787/api/config" -TimeoutSec 2
+                if ($cfg.mode -eq "offline") { $ok = $true; break }
+              } catch {
+                Start-Sleep -Milliseconds 500
+              }
+            }
+            if (-not $ok) { throw "Windows offline server did not start" }
+            $html = (Invoke-WebRequest -Uri "http://127.0.0.1:18787/" -TimeoutSec 5).Content
+            if ($html -notmatch '模型服务测试') { throw "Offline web page was not served" }
+          } finally {
+            if ($null -ne $p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+          }
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: offline-${{ matrix.target }}
+          path: release/model-service-test-${{ matrix.target }}.${{ matrix.archive }}
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Write checksums
+        run: |
+          cd release-assets
+          ls -l
+          sha256sum * > SHA256SUMS.txt
+      - name: Create or update release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" release-assets/* --clobber
+          else
+            gh release create "$tag" release-assets/* --title "$tag" --generate-notes
+          fi
