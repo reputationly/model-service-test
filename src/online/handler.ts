@@ -40,7 +40,7 @@ import {
 } from './runner.js';
 
 const APP_NAME = '模型测试';
-const APP_VERSION = '0.2.9';
+const APP_VERSION = '0.2.10';
 const MAX_CLIENT_BODY_BYTES = 1024 * 1024;
 const CLIENT_RESULT_STATUSES = new Set(['completed', 'failed', 'timeout', 'skipped', 'cancelled']);
 const DEFAULT_OFFLINE_DOWNLOAD_URL = 'https://github.com/reputationly/model-service-test/releases/latest';

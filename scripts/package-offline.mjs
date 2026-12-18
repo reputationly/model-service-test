@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { cp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 const root = process.cwd();
@@ -53,11 +53,34 @@ const compileArgs = [
   '--outfile',
   executablePath,
 ];
-if (platform === 'windows') compileArgs.push('--windows-hide-console');
 const result = spawnSync('bun', compileArgs, { cwd: root, stdio: 'inherit' });
 if (result.error || result.status !== 0) {
   console.error('Failed to build the offline executable.');
   process.exit(result.status ?? 1);
 }
 
+if (platform === 'windows') await ensureWindowsGuiSubsystem(executablePath);
 console.log(`Offline package: ${outputDirectory}`);
+
+/**
+ * Bun 1.3.14 leaves the PE subsystem as CUI (and only accepts
+ * --windows-hide-console on a Windows host). Set IMAGE_SUBSYSTEM_WINDOWS_GUI
+ * ourselves so double-clicking does not open a console window; the app still
+ * starts the WebView window and its local server.
+ */
+async function ensureWindowsGuiSubsystem(executablePath) {
+  const bytes = await readFile(executablePath);
+  const peOffset = bytes.readUInt32LE(0x3c);
+  if (bytes.toString('ascii', peOffset, peOffset + 4) !== 'PE\u0000\u0000') {
+    throw new Error('Built executable is not a valid PE file');
+  }
+  const optionalHeader = peOffset + 24;
+  const magic = bytes.readUInt16LE(optionalHeader);
+  if (magic !== 0x10b && magic !== 0x20b) {
+    throw new Error('Built executable has an unsupported PE optional header');
+  }
+  if (bytes.readUInt16LE(optionalHeader + 68) !== 2) {
+    bytes.writeUInt16LE(2, optionalHeader + 68);
+    await writeFile(executablePath, bytes);
+  }
+}
