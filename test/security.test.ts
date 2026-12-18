@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { openHttpStream, parseAndValidateBaseUrl } from '../src/core/http.js';
+import { looksLikeUnsupportedInput } from '../src/core/errors.js';
 import type { RuntimePolicy } from '../src/core/types.js';
 import { sleep, startMockServer } from './helpers.js';
 
@@ -114,4 +115,15 @@ test('valid public-only policy still permits an explicitly private local test ta
   } finally {
     await server.close();
   }
+});
+
+test('explicit audio rejection wording is classified as unsupported input', () => {
+  assert.equal(
+    looksLikeUnsupportedInput(
+      400,
+      'At most 0 audio(s) may be provided in one prompt. (parameter=audio)',
+    ),
+    true,
+  );
+  assert.equal(looksLikeUnsupportedInput(400, 'Invalid API key'), false);
 });

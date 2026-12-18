@@ -56,7 +56,7 @@ export function looksLikeUnsupportedInput(status: number, message: string): bool
   const mentionsInput = /(image|audio|video|image_url|input_audio|inline.?data|media.?type|modalit|content.?type)/.test(
     normalized,
   );
-  const mentionsRejection = /(not supported|unsupported|unrecognized|invalid|does not support|only supports|not allowed)/.test(
+  const mentionsRejection = /(not supported|unsupported|unrecognized|invalid|does not support|only supports|not allowed|at most 0\b)/.test(
     normalized,
   );
   return mentionsInput && mentionsRejection;

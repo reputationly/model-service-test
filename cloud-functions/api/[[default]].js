@@ -862,7 +862,7 @@ function looksLikeUnsupportedInput(status, message) {
   }
   const normalized = message.toLowerCase();
   const mentionsInput = /(image|audio|video|image_url|input_audio|inline.?data|media.?type|modalit|content.?type)/.test(normalized);
-  const mentionsRejection = /(not supported|unsupported|unrecognized|invalid|does not support|only supports|not allowed)/.test(normalized);
+  const mentionsRejection = /(not supported|unsupported|unrecognized|invalid|does not support|only supports|not allowed|at most 0\b)/.test(normalized);
   return mentionsInput && mentionsRejection;
 }
 
@@ -1464,11 +1464,12 @@ function encodeBeepWav(beepCount) {
 }
 
 // src/core/suites.ts
-var SUITE_VERSION = "2026-12-17.1";
+var SUITE_VERSION = "2026-12-18.1";
 var CACHE_WAIT_MS = 1500;
 var BASIC_SAMPLE_COUNT = 3;
 var CACHE_PREFIX_TARGET_CHARS = 18000;
 var LONG_CONTEXT_TARGET_CHARS = 9000;
+var ANSWER_TOKEN_BUDGET = 1024;
 function addStep(steps, scenario, variant, label, waitBeforeMs) {
   steps.push({
     id: `${scenario}:${variant}`,
@@ -1573,7 +1574,7 @@ function materializeStep(run, step) {
             text: `请原样输出这个验证码：${expected}。只输出验证码，不要解释。`
           }
         ],
-        maxOutputTokens: 16
+        maxOutputTokens: ANSWER_TOKEN_BUDGET
       },
       expected,
       checkMethod: "code_contained",
@@ -1590,7 +1591,7 @@ function materializeStep(run, step) {
             text: "请从 1 开始，按每行一个数字连续写到 80，只输出数字，不要写其他文字。"
           }
         ],
-        maxOutputTokens: 640
+        maxOutputTokens: ANSWER_TOKEN_BUDGET
       },
       checkMethod: "numbers_1_to_80",
       check: checkLongOutput
@@ -1613,7 +1614,7 @@ function materializeStep(run, step) {
 请只回答设备 ${label} 的校验码。`
           }
         ],
-        maxOutputTokens: 16
+        maxOutputTokens: ANSWER_TOKEN_BUDGET
       },
       expected,
       checkMethod: "code_contained_from_material",
@@ -1638,7 +1639,7 @@ function materializeStep(run, step) {
         system: sharedSystem(),
         cacheablePrefix: manual,
         parts: [{ type: "text", text: `请只回答 ${label} 的校验码。` }],
-        maxOutputTokens: 16
+        maxOutputTokens: ANSWER_TOKEN_BUDGET
       },
       expected,
       checkMethod: "code_contained_in_shared_prefix",
@@ -1685,7 +1686,7 @@ function materializeStep(run, step) {
             text: "这是一张 2×2 的彩色方格图。绿色格子从上往下、从左往右数，在第几行第几列？只回答两个数字，例如 1,2。"
           }
         ],
-        maxOutputTokens: 16
+        maxOutputTokens: ANSWER_TOKEN_BUDGET
       },
       expected,
       checkMethod: "grid_coordinate",
@@ -1706,7 +1707,7 @@ function materializeStep(run, step) {
             text: "请听这段音频，数一数里面有多少次短提示音，只回答数字。"
           }
         ],
-        maxOutputTokens: 16
+        maxOutputTokens: ANSWER_TOKEN_BUDGET
       },
       expected: String(beepCount),
       checkMethod: "single_number",
@@ -1726,7 +1727,7 @@ function materializeStep(run, step) {
             text: "请观看这段视频。视频中依次出现了三张单色画面，请回答第二张画面的颜色，只回答颜色名称。"
           }
         ],
-        maxOutputTokens: 16
+        maxOutputTokens: ANSWER_TOKEN_BUDGET
       },
       expected: asset.secondColor,
       checkMethod: "color_alias",
@@ -3108,7 +3109,7 @@ function runnerErrorFromPayload(payload) {
 
 // src/online/handler.ts
 var APP_NAME = "模型服务测试";
-var APP_VERSION = "0.2.0";
+var APP_VERSION = "0.2.1";
 var MAX_CLIENT_BODY_BYTES = 1024 * 1024;
 var CLIENT_RESULT_STATUSES = new Set(["completed", "failed", "timeout", "skipped", "cancelled"]);
 

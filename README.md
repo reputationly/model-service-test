@@ -78,7 +78,7 @@ node scripts/package-offline.mjs --target=linux-x64
 
 流水线会先跑 `npm test`，再分别用 Bun 编译上述目标，macOS 包在本机原生架构上做启动验证，Windows 包在 Windows runner 上做启动验证；Release 里还会上传 `SHA256SUMS.txt`。`workflow_dispatch` 只跑测试和构建，不创建 Release。
 
-发布新版本时把 `package.json` 中的版本号、`src/offline/server.ts` 的 `APP_VERSION` 与 tag 对齐，例如 `v0.2.0`：
+发布新版本时把 `package.json` 中的版本号、`src/offline/server.ts` 的 `APP_VERSION` 与 tag 对齐，例如 `v0.2.1`：
 
 ```bash
 git tag v0.2.0
@@ -107,6 +107,7 @@ deploy/          Runner 项目的 EdgeOne 打包产物
 - 每个测试步骤通常只发一个上游请求；单步内部约 110 秒截止，整套测试由多个步骤组成。
 - 性能只从执行端向上游发包开始计时，包含连接和网络开销，不代表纯模型推理速度。
 - TTFT 只认首个实际生成内容，不把空角色块当首 token；非流式请求不伪造 TTFT。
+- 回答类步骤最多允许 1024 个输出 token，给推理模型的隐藏思考留出空间；否则思考会占满预算，导致有空回答但无法通过验证码检查。
 - 缓存只根据接口返回的 usage 字段判定，不能把第二次变快当缓存命中。
 - “支持”必须是请求被接受并且固定答案检查通过；答错、拒答或超时是“无法确认”，不是“不支持”。
 - 协议没有标准输入格式时，模态标为不适用。普通 OpenAI Chat 不能假装测试视频理解。

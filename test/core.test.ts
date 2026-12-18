@@ -60,6 +60,17 @@ test('suite includes text, cache warmup and all modalities supported by the prot
   assert.ok(geminiQuick.some((step) => step.scenario === 'modality.video'));
 });
 
+test('all answer steps leave token budget for hidden reasoning before the visible answer', () => {
+  const run = testRun('openai-chat', 'full');
+  for (const step of run.steps) {
+    const material = materializeStep(run, step);
+    assert.ok(
+      material.input.maxOutputTokens >= 1024,
+      `${step.scenario}/${step.variant} has too little output budget`,
+    );
+  }
+});
+
 test('random test material is deterministic for a run and differs between samples', () => {
   const run = testRun();
   const first = run.steps.find((step) => step.variant === 'sample-1' && step.scenario === 'text.basic');

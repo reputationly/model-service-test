@@ -40,7 +40,7 @@ import {
 } from './runner.js';
 
 const APP_NAME = '模型服务测试';
-const APP_VERSION = '0.2.0';
+const APP_VERSION = '0.2.1';
 const MAX_CLIENT_BODY_BYTES = 1024 * 1024;
 const CLIENT_RESULT_STATUSES = new Set(['completed', 'failed', 'timeout', 'skipped', 'cancelled']);
 

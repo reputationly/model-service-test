@@ -14,12 +14,15 @@ import { DeterministicRng } from './rng.js';
 import { VIDEO_ASSETS } from './video-assets.js';
 import { encodeBeepWav } from './wav.js';
 
-export const SUITE_VERSION = '2026-12-17.1';
+export const SUITE_VERSION = '2026-12-18.1';
 
 const CACHE_WAIT_MS = 1500;
 const BASIC_SAMPLE_COUNT = 3;
 const CACHE_PREFIX_TARGET_CHARS = 18000;
 const LONG_CONTEXT_TARGET_CHARS = 9000;
+// Reasoning models spend hidden output tokens before the answer; keep enough
+// budget for both the visible short answer and the reasoning that precedes it.
+const ANSWER_TOKEN_BUDGET = 1024;
 
 function addStep(
   steps: StepDefinition[],
@@ -174,7 +177,7 @@ export function materializeStep(run: RunRecord, step: StepDefinition): Materiali
             text: `请原样输出这个验证码：${expected}。只输出验证码，不要解释。`,
           },
         ],
-        maxOutputTokens: 16,
+        maxOutputTokens: ANSWER_TOKEN_BUDGET,
       },
       expected,
       checkMethod: 'code_contained',
@@ -192,7 +195,7 @@ export function materializeStep(run: RunRecord, step: StepDefinition): Materiali
             text: '请从 1 开始，按每行一个数字连续写到 80，只输出数字，不要写其他文字。',
           },
         ],
-        maxOutputTokens: 640,
+        maxOutputTokens: ANSWER_TOKEN_BUDGET,
       },
       checkMethod: 'numbers_1_to_80',
       check: checkLongOutput,
@@ -214,7 +217,7 @@ export function materializeStep(run: RunRecord, step: StepDefinition): Materiali
             text: `${manual}\n\n请只回答设备 ${label} 的校验码。`,
           },
         ],
-        maxOutputTokens: 16,
+        maxOutputTokens: ANSWER_TOKEN_BUDGET,
       },
       expected,
       checkMethod: 'code_contained_from_material',
@@ -240,7 +243,7 @@ export function materializeStep(run: RunRecord, step: StepDefinition): Materiali
         system: sharedSystem(),
         cacheablePrefix: manual,
         parts: [{ type: 'text', text: `请只回答 ${label} 的校验码。` }],
-        maxOutputTokens: 16,
+        maxOutputTokens: ANSWER_TOKEN_BUDGET,
       },
       expected,
       checkMethod: 'code_contained_in_shared_prefix',
@@ -288,7 +291,7 @@ export function materializeStep(run: RunRecord, step: StepDefinition): Materiali
             text: '这是一张 2×2 的彩色方格图。绿色格子从上往下、从左往右数，在第几行第几列？只回答两个数字，例如 1,2。',
           },
         ],
-        maxOutputTokens: 16,
+        maxOutputTokens: ANSWER_TOKEN_BUDGET,
       },
       expected,
       checkMethod: 'grid_coordinate',
@@ -310,7 +313,7 @@ export function materializeStep(run: RunRecord, step: StepDefinition): Materiali
             text: '请听这段音频，数一数里面有多少次短提示音，只回答数字。',
           },
         ],
-        maxOutputTokens: 16,
+        maxOutputTokens: ANSWER_TOKEN_BUDGET,
       },
       expected: String(beepCount),
       checkMethod: 'single_number',
@@ -331,7 +334,7 @@ export function materializeStep(run: RunRecord, step: StepDefinition): Materiali
             text: '请观看这段视频。视频中依次出现了三张单色画面，请回答第二张画面的颜色，只回答颜色名称。',
           },
         ],
-        maxOutputTokens: 16,
+        maxOutputTokens: ANSWER_TOKEN_BUDGET,
       },
       expected: asset.secondColor,
       checkMethod: 'color_alias',
