@@ -61,6 +61,8 @@ openssl rand -hex 32   # MST_SSO_SECRET、MST_SESSION_SECRET、MST_RUNNER_SECRET
 
 修改这个变量后刷新站点或按 EdgeOne 要求重新部署项目，不需要改代码。按钮新窗口打开，不占用当前测试页。
 
+这个按钮只属于在线版；离线包的 `/api/config` 不包含 `offlineDownloadUrl`，页面也不会渲染下载入口。
+
 ### 邀请名单
 
 默认只有 new-api 管理员（role ≥ 10）能使用在线测试。给其他用户开放：

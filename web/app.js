@@ -276,6 +276,7 @@ function modeLabel() {
 }
 
 function offlineDownloadLink(label = '下载离线版', className = 'button button-quiet') {
+  if (!isOnline()) return null;
   const href = state.config?.offlineDownloadUrl;
   if (!href) return null;
   return h('a', {
@@ -647,7 +648,7 @@ function renderNewView() {
               : '可以直接访问 localhost 和内网地址。协议无法表达的能力会标为不适用，不会拿文字回答冒充多模态。',
           }),
         ),
-        state.config.offlineDownloadUrl
+        isOnline() && state.config.offlineDownloadUrl
           ? h(
               'div',
               { class: 'note-box' },

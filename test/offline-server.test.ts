@@ -34,6 +34,7 @@ test('offline API can create, run and report a test without persisting API keys'
     assert.equal(config.mode, 'offline');
     assert.equal(config.features.quota, false);
     assert.equal(config.protocols.length, 4);
+    assert.equal('offlineDownloadUrl' in config, false);
 
     const page = await fetch(`${instance.url}/`);
     assert.equal(page.status, 200);
