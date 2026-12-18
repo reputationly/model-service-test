@@ -27,7 +27,7 @@ await cp(path.join(root, 'README.md'), path.join(outputDirectory, 'README.md'));
 await writeFile(
   path.join(outputDirectory, 'OFFLINE-README.txt'),
   [
-    '模型服务测试 · 离线版',
+    '模型测试 · 离线版',
     '',
     `1. 运行 ${executableName}`,
     '2. 浏览器打开终端里显示的地址（默认 http://127.0.0.1:8787）',

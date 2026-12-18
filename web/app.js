@@ -330,7 +330,7 @@ function renderHeader(active) {
       h(
         'span',
         { class: 'brand-copy' },
-        h('span', { class: 'brand-name', text: '模型服务测试' }),
+        h('span', { class: 'brand-name', text: '模型测试' }),
         h('span', { class: 'brand-sub', text: 'MODEL SERVICE TEST' }),
       ),
     ),
@@ -1036,7 +1036,7 @@ function renderReportView(run, report, options = {}) {
       'section',
       { class: 'hero' },
       h('p', { class: 'eyebrow', text: 'REPORT' }),
-      h('h1', { text: '模型服务测试报告' }),
+      h('h1', { text: '模型测试报告' }),
       h('p', { class: 'report-summary', text: report.summary }),
     ),
     h(
@@ -1293,7 +1293,7 @@ function downloadFile(name, content, contentType) {
 
 function reportToMarkdown(report) {
   const lines = [
-    '# 模型服务测试报告',
+    '# 模型测试报告',
     '',
     report.summary,
     '',
@@ -1670,7 +1670,7 @@ async function init() {
           h(
             'section',
             { class: 'panel' },
-            h('h1', { text: '模型服务测试无法启动' }),
+            h('h1', { text: '模型测试无法启动' }),
             h('p', { class: 'form-error', text: error.message }),
             h('button', { class: 'button button-primary', type: 'button', text: '重试', onclick: () => window.location.reload() }),
           ),

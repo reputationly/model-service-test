@@ -38,7 +38,7 @@ test('offline API can create, run and report a test without persisting API keys'
 
     const page = await fetch(`${instance.url}/`);
     assert.equal(page.status, 200);
-    assert.ok((await page.text()).includes('模型服务测试'));
+    assert.ok((await page.text()).includes('模型测试'));
 
     const invalid = await fetch(`${instance.url}/api/runs`, {
       method: 'POST',

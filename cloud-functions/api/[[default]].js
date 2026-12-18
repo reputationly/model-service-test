@@ -3108,7 +3108,7 @@ function runnerErrorFromPayload(payload) {
 }
 
 // src/online/handler.ts
-var APP_NAME = "模型服务测试";
+var APP_NAME = "模型测试";
 var APP_VERSION = "0.2.3";
 var MAX_CLIENT_BODY_BYTES = 1024 * 1024;
 var CLIENT_RESULT_STATUSES = new Set(["completed", "failed", "timeout", "skipped", "cancelled"]);

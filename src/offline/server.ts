@@ -18,7 +18,7 @@ import { PROTOCOL_IDS, type CreateRunBody, type ProtocolId, type RunRecord, type
 import { PROTOCOL_CAPABILITIES, getAdapter } from '../protocols/index.js';
 import { LocalRunStore } from './store.js';
 
-const APP_NAME = '模型服务测试';
+const APP_NAME = '模型测试';
 const APP_VERSION = '0.2.3';
 
 const MIME_TYPES: Record<string, string> = {
@@ -387,7 +387,7 @@ async function main(): Promise<void> {
     policy: offlinePolicyFromEnv(),
     port: Number.isFinite(port) ? port : 8787,
   });
-  console.log(`模型服务测试离线版：${instance.url}`);
+  console.log(`模型测试离线版：${instance.url}`);
   console.log(`数据目录：${dataDirectory}`);
   process.once('SIGINT', () => {
     void instance.close().then(() => process.exit(0));

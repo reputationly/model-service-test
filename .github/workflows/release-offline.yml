@@ -114,7 +114,7 @@ jobs:
             }
             if (-not $ok) { throw "Windows offline server did not start" }
             $html = (Invoke-WebRequest -Uri "http://127.0.0.1:18787/" -TimeoutSec 5).Content
-            if ($html -notmatch '模型服务测试') { throw "Offline web page was not served" }
+            if ($html -notmatch '模型测试') { throw "Offline web page was not served" }
           } finally {
             if ($null -ne $p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force }
           }

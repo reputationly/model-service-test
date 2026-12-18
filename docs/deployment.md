@@ -78,9 +78,9 @@ openssl rand -hex 32   # MST_SSO_SECRET、MST_SESSION_SECRET、MST_RUNNER_SECRET
 ## 3. new-api 接入
 
 1. new-api 环境里设置 `MST_TEST_SITE_URL` 和 `MST_SSO_SECRET`（与控制项目相同）。
-2. 部署已包含「模型服务测试」入口的 new-api 版本。`GET /api/model-test/start` 校验当前登录态后签发 120 秒身份票据，并跳转到测试站。
+2. 部署已包含「模型测试」入口的 new-api 版本。`GET /api/model-test/start` 校验当前登录态后签发 120 秒身份票据，并跳转到测试站。
 3. 测试站 `/api/auth/callback` 校验签名后建立 HttpOnly 会话。测试站不会得到 new-api 的登录 Cookie 或长期令牌。
-4. 管理员在「系统设置 → 运营设置 → 顶栏管理」开启「模型服务测试」。旧配置缺省时开关为关闭，管理员开启后才显示给登录用户。
+4. 管理员在「系统设置 → 运营设置 → 顶栏管理」开启「模型测试」。旧配置缺省时开关为关闭，管理员开启后才显示给登录用户。
 
 ## 4. 浏览器本地数据
 
