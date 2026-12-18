@@ -1339,3 +1339,59 @@ body.embed .note-box {
 body.embed .config-layout {
   gap: 16px;
 }
+
+body.embed .eyebrow {
+  display: none;
+}
+
+body.embed .report-header {
+  gap: 6px;
+  margin-bottom: 18px;
+}
+
+body.embed .report-header h1 {
+  font-size: 26px;
+  letter-spacing: -0.02em;
+  line-height: 1.3;
+}
+
+body.embed .report-summary {
+  font-size: 14px;
+}
+
+body.embed .meta-grid {
+  border-radius: 8px;
+}
+
+body.embed .meta-grid > div {
+  background: var(--panel-muted);
+}
+
+body.embed .report-section {
+  margin-top: 20px;
+}
+
+body.embed .report-section > h2 {
+  font-size: 18px;
+}
+
+body.embed .metric-card,
+body.embed .modality-card,
+body.embed .step-details details,
+body.embed .history-item {
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+body.embed .history-item {
+  box-shadow: var(--shadow);
+}
+
+body.embed .status-dim {
+  background: #f2f3f5;
+}
+
+body.embed .metric-count {
+  font-family: inherit;
+  font-size: 12px;
+}
