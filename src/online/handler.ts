@@ -1,17 +1,24 @@
-import { randomUUID } from 'node:crypto';
-import { asServiceError, ServiceError } from '../core/errors.js';
-import { parseAndValidateBaseUrl } from '../core/http.js';
+import { asServiceError } from '../core/errors.js';
 import { buildReport } from '../core/report.js';
 import {
   attachStepResult,
   cancelRun,
   createRunRecord,
   markRemainingSkipped,
-  toPublicRun,
+  nextPendingStep,
+  recomputeRunStatus,
 } from '../core/runs.js';
 import { evaluateFailure, evaluateInvocation, shouldAbortAfterStep } from '../core/runner.js';
 import { materializeStep, SUITE_VERSION } from '../core/suites.js';
-import { PROTOCOL_IDS, type CreateRunBody, type RunRecord, type SuiteId } from '../core/types.js';
+import {
+  PROTOCOL_IDS,
+  type CreateRunBody,
+  type InvocationResult,
+  type RunRecord,
+  type RuntimePolicy,
+  type StepResult,
+  type SuiteId,
+} from '../core/types.js';
 import { PROTOCOL_CAPABILITIES, getAdapter } from '../protocols/index.js';
 import {
   buildSessionCookie,
@@ -31,16 +38,11 @@ import {
   type RunnerEnv,
   type RunnerPayload,
 } from './runner.js';
-import {
-  OnlineStoreError,
-  type CapabilityRecord,
-  type OnlineStore,
-  type QuotaLimits,
-} from './store.js';
-import { encryptSecret, secretHint } from './crypto.js';
 
 const APP_NAME = '模型服务测试';
-const APP_VERSION = '0.1.0';
+const APP_VERSION = '0.2.0';
+const MAX_CLIENT_BODY_BYTES = 1024 * 1024;
+const CLIENT_RESULT_STATUSES = new Set(['completed', 'failed', 'timeout', 'skipped', 'cancelled']);
 
 export type OnlineEnv = RunnerEnv & {
   MST_NEW_API_URL?: string;
@@ -49,11 +51,13 @@ export type OnlineEnv = RunnerEnv & {
   MST_RUNNER_URL?: string;
   MST_RUNNER_SECRET?: string;
   MST_COOKIE_SECURE?: string;
+  MST_ALLOWED_USER_IDS?: string;
+  MST_ALLOW_ALL_USERS?: string;
 };
 
 export interface RunnerHttpResult {
   ok: boolean;
-  invocation?: import('../core/types.js').InvocationResult;
+  invocation?: InvocationResult;
   error?: { kind?: string; message?: string; httpStatus?: number };
 }
 
@@ -67,7 +71,6 @@ export type RunnerCaller = (call: RunnerCall) => Promise<RunnerHttpResult>;
 
 export interface OnlineHandlerOptions {
   env: OnlineEnv;
-  store: OnlineStore | null;
   invokeRunner?: RunnerCaller;
   now?: () => Date;
 }
@@ -110,19 +113,12 @@ function errorResponse(status: number, code: string, message: string): Response 
   return json({ error: { code, message } }, status);
 }
 
-function parseInteger(value: string | undefined, fallback: number, min: number, max: number): number {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed)) return fallback;
-  return Math.min(max, Math.max(min, Math.trunc(parsed)));
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-function quotaLimits(env: OnlineEnv): QuotaLimits {
-  return {
-    maxActiveRuns: parseInteger(env.MST_MAX_ACTIVE_RUNS, 1, 1, 10),
-    dailyRunLimit: parseInteger(env.MST_DAILY_RUN_LIMIT, 10, 1, 1000),
-    activeMinutes: parseInteger(env.MST_ACTIVE_MINUTES, 30, 2, 24 * 60),
-    maxGlobalActive: parseInteger(env.MST_MAX_GLOBAL_ACTIVE, 50, 1, 500),
-  };
+function isSuite(value: unknown): value is SuiteId {
+  return value === 'quick' || value === 'full';
 }
 
 function authenticate(request: Request, env: OnlineEnv, now: Date): SessionUser | null {
@@ -141,6 +137,32 @@ function requireUser(request: Request, env: OnlineEnv, now: Date): SessionUser {
   return user;
 }
 
+function allowedUserIds(env: OnlineEnv): Set<string> {
+  return new Set(
+    (env.MST_ALLOWED_USER_IDS ?? '')
+      .split(',')
+      .map((id) => id.trim())
+      .filter(Boolean),
+  );
+}
+
+/**
+ * Default is admins only. Set MST_ALLOWED_USER_IDS to a comma-separated list
+ * (new-api user IDs) or set MST_ALLOW_ALL_USERS=1 to allow every logged-in user.
+ */
+function accessForUser(user: SessionUser, env: OnlineEnv): { allowed: boolean; mode: 'all' | 'allowlist' | 'admins' } {
+  const ids = allowedUserIds(env);
+  const allowAll = env.MST_ALLOW_ALL_USERS === '1' || ids.has('*');
+  const mode: 'all' | 'allowlist' | 'admins' = allowAll ? 'all' : ids.size > 0 ? 'allowlist' : 'admins';
+  return { allowed: allowAll || isAdmin(user) || ids.has(user.id), mode };
+}
+
+function requireAccess(user: SessionUser, env: OnlineEnv): void {
+  if (!accessForUser(user, env).allowed) {
+    throw new OnlineHttpError(403, 'not_invited', '当前在线测试为邀请制，你的 new-api 账号还没有测试资格。');
+  }
+}
+
 function assertSameOrigin(request: Request): void {
   if (!['POST', 'DELETE', 'PATCH', 'PUT'].includes(request.method)) return;
   const origin = request.headers.get('origin');
@@ -150,122 +172,45 @@ function assertSameOrigin(request: Request): void {
   }
 }
 
-function isSuite(value: unknown): value is SuiteId {
-  return value === 'quick' || value === 'full';
-}
-
 function validateCreateBody(value: unknown): CreateRunBody {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+  if (!isRecord(value)) {
     throw new OnlineHttpError(400, 'invalid_body', '请求体不是有效的 JSON 对象。');
   }
-  const body = value as Record<string, unknown>;
-  if (typeof body.protocol !== 'string' || !PROTOCOL_IDS.includes(body.protocol as (typeof PROTOCOL_IDS)[number])) {
+  if (typeof value.protocol !== 'string' || !PROTOCOL_IDS.includes(value.protocol as (typeof PROTOCOL_IDS)[number])) {
     throw new OnlineHttpError(400, 'unsupported_protocol', '请选择受支持的接口协议。');
   }
-  if (typeof body.baseUrl !== 'string' || !body.baseUrl.trim()) {
+  if (typeof value.baseUrl !== 'string' || !value.baseUrl.trim()) {
     throw new OnlineHttpError(400, 'missing_base_url', '请填写 API 地址。');
   }
-  if (typeof body.model !== 'string' || !body.model.trim()) {
+  if (typeof value.model !== 'string' || !value.model.trim()) {
     throw new OnlineHttpError(400, 'missing_model', '请填写目标模型。');
   }
-  if (!isSuite(body.suite)) {
+  if (!isSuite(value.suite)) {
     throw new OnlineHttpError(400, 'invalid_suite', '请选择快速体检或完整测试。');
   }
-  return { protocol: body.protocol as CreateRunBody['protocol'], baseUrl: body.baseUrl, model: body.model, suite: body.suite };
+  if (value.baseUrl.length > 2048 || value.model.length > 256) {
+    throw new OnlineHttpError(400, 'invalid_input', '接口地址或模型名过长。');
+  }
+  return { protocol: value.protocol as CreateRunBody['protocol'], baseUrl: value.baseUrl, model: value.model, suite: value.suite };
 }
 
 async function readJson(request: Request): Promise<Record<string, unknown>> {
+  let text: string;
   try {
-    const parsed = (await request.json()) as unknown;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new Error('not an object');
-    }
-    return parsed as Record<string, unknown>;
+    text = await request.text();
   } catch {
     throw new OnlineHttpError(400, 'invalid_json', '请求体不是有效的 JSON。');
   }
-}
-
-function summarize(run: RunRecord) {
-  const report = buildReport(run, getAdapter(run.target.protocol).capabilities);
-  return {
-    id: run.id,
-    createdAt: run.createdAt,
-    updatedAt: run.updatedAt,
-    model: run.target.model,
-    protocol: run.target.protocol,
-    suite: run.suite,
-    status: run.status,
-    summary: report.summary,
-    completedSteps: run.steps.filter((step) => step.result).length,
-    totalSteps: run.steps.length,
-  };
-}
-
-function capabilityView(record: CapabilityRecord) {
-  return {
-    id: record.id,
-    label: record.label,
-    kind: record.kind,
-    protocol: record.protocol,
-    baseUrl: record.baseUrl,
-    model: record.model,
-    secretHint: record.secretHint,
-    timeoutMs: record.timeoutMs,
-    maxOutputTokens: record.maxOutputTokens,
-    enabled: record.enabled,
-    updatedBy: record.updatedBy,
-    updatedAt: record.updatedAt,
-  };
-}
-
-function validateCapabilityBody(
-  value: unknown,
-  existing: CapabilityRecord | null,
-): {
-  label: string;
-  protocol: string;
-  baseUrl: string;
-  model: string;
-  apiKey: string | null;
-  timeoutMs: number;
-  maxOutputTokens: number;
-  enabled: boolean;
-} {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new OnlineHttpError(400, 'invalid_body', '请求体不是有效的 JSON 对象。');
+  if (text.length > MAX_CLIENT_BODY_BYTES) {
+    throw new OnlineHttpError(413, 'body_too_large', '请求体过大。');
   }
-  const body = value as Record<string, unknown>;
-  const label = typeof body.label === 'string' ? body.label.trim() : '';
-  const protocol = typeof body.protocol === 'string' ? body.protocol : '';
-  const baseUrl = typeof body.baseUrl === 'string' ? body.baseUrl.trim() : '';
-  const model = typeof body.model === 'string' ? body.model.trim() : '';
-  if (!label || label.length > 80) throw new OnlineHttpError(400, 'invalid_label', '请填写配置名称（不超过 80 字）。');
-  if (!PROTOCOL_IDS.includes(protocol as (typeof PROTOCOL_IDS)[number])) {
-    throw new OnlineHttpError(400, 'unsupported_protocol', '请选择受支持的接口协议。');
-  }
-  if (!baseUrl) throw new OnlineHttpError(400, 'missing_base_url', '请填写评审服务的 API 地址。');
   try {
-    parseAndValidateBaseUrl(baseUrl, { allowInsecureHttp: true, allowedPorts: null });
-  } catch (error) {
-    const mapped = asServiceError(error);
-    throw new OnlineHttpError(400, mapped.kind, mapped.message);
+    const parsed = JSON.parse(text) as unknown;
+    if (!isRecord(parsed)) throw new Error('not an object');
+    return parsed;
+  } catch {
+    throw new OnlineHttpError(400, 'invalid_json', '请求体不是有效的 JSON。');
   }
-  if (!model) throw new OnlineHttpError(400, 'missing_model', '请填写评审模型。');
-  const rawApiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
-  if (!existing && !rawApiKey) {
-    throw new OnlineHttpError(400, 'missing_api_key', '请填写评审服务的 API Key。');
-  }
-  const timeoutMs =
-    typeof body.timeoutMs === 'number' && Number.isFinite(body.timeoutMs)
-      ? Math.min(100000, Math.max(1000, Math.trunc(body.timeoutMs)))
-      : existing?.timeoutMs ?? 30000;
-  const maxOutputTokens =
-    typeof body.maxOutputTokens === 'number' && Number.isFinite(body.maxOutputTokens)
-      ? Math.min(2048, Math.max(1, Math.trunc(body.maxOutputTokens)))
-      : existing?.maxOutputTokens ?? 256;
-  const enabled = typeof body.enabled === 'boolean' ? body.enabled : existing?.enabled ?? true;
-  return { label, protocol, baseUrl: baseUrl.replace(/\/+$/, ''), model, apiKey: rawApiKey || null, timeoutMs, maxOutputTokens, enabled };
 }
 
 function onlineConfig(env: OnlineEnv) {
@@ -279,11 +224,13 @@ function onlineConfig(env: OnlineEnv) {
     protocols: PROTOCOL_CAPABILITIES,
     features: {
       history: true,
-      quota: true,
+      localHistory: true,
+      quota: false,
       judge: false,
-      adminCapabilities: true,
+      adminCapabilities: false,
       login: true,
       sessions: true,
+      invite: true,
     },
     policy: {
       allowPrivateNetwork: false,
@@ -318,21 +265,80 @@ function defaultRunnerCaller(): RunnerCaller {
   };
 }
 
-function mapStoreError(error: unknown): never {
-  if (error instanceof OnlineStoreError) {
-    const status =
-      error.code === 'active_limit' || error.code === 'daily_limit'
-        ? 429
-        : error.code === 'global_limit'
-          ? 503
-          : error.code === 'not_found'
-            ? 404
-            : error.code === 'conflict'
-              ? 409
-              : 503;
-    throw new OnlineHttpError(status, error.code, error.message);
+const INPUT_SHAPE_POLICY: RuntimePolicy = {
+  allowPrivateNetwork: true,
+  allowInsecureHttp: true,
+  allowedPorts: null,
+  timeoutMs: 1,
+  maxResponseBytes: 1,
+};
+
+/**
+ * The browser owns the RunRecord. Never trust its step definitions: rebuild the
+ * plan from the server's own builder using the supplied id/seed, then copy back
+ * only the previously computed step results so the next step (or report) can
+ * continue. The real egress policy is still enforced by the Runner.
+ */
+function reviveRun(value: unknown): RunRecord {
+  if (!isRecord(value) || !isRecord(value.target)) {
+    throw new OnlineHttpError(400, 'invalid_run', '测试状态不是有效的对象。');
   }
-  throw error;
+  const target = value.target;
+  const protocol = target.protocol;
+  if (typeof protocol !== 'string' || !PROTOCOL_IDS.includes(protocol as (typeof PROTOCOL_IDS)[number])) {
+    throw new OnlineHttpError(400, 'invalid_run', '测试状态里的接口协议无效。');
+  }
+  if (typeof target.baseUrl !== 'string' || typeof target.model !== 'string' || !isSuite(value.suite)) {
+    throw new OnlineHttpError(400, 'invalid_run', '测试状态里的目标信息无效。');
+  }
+  if (typeof value.id !== 'string' || !/^[A-Za-z0-9_-]{8,80}$/.test(value.id)) {
+    throw new OnlineHttpError(400, 'invalid_run', '测试编号无效。');
+  }
+  if (typeof value.seed !== 'string' || !/^[0-9a-fA-F]{16,128}$/.test(value.seed)) {
+    throw new OnlineHttpError(400, 'invalid_run', '测试种子无效。');
+  }
+  const createdAt = typeof value.createdAt === 'string' ? new Date(value.createdAt) : new Date(Number.NaN);
+  if (Number.isNaN(createdAt.getTime())) {
+    throw new OnlineHttpError(400, 'invalid_run', '测试创建时间无效。');
+  }
+
+  const capabilities = getAdapter(protocol as CreateRunBody['protocol']).capabilities;
+  let run: RunRecord;
+  try {
+    run = createRunRecord(
+      {
+        protocol: protocol as CreateRunBody['protocol'],
+        baseUrl: target.baseUrl,
+        model: target.model,
+        suite: value.suite,
+      },
+      capabilities,
+      INPUT_SHAPE_POLICY,
+      { id: value.id, seed: value.seed, now: createdAt },
+    );
+  } catch (error) {
+    const mapped = asServiceError(error);
+    throw new OnlineHttpError(400, mapped.kind, mapped.message);
+  }
+
+  // Only attach results to steps that exist in the server-authored plan. A
+  // modified scenario/label/ordinal in the browser is ignored.
+  if (Array.isArray(value.steps)) {
+    for (const step of run.steps) {
+      const clientStep = value.steps.find((candidate) => isRecord(candidate) && candidate.id === step.id);
+      if (!isRecord(clientStep) || !isRecord(clientStep.result)) continue;
+      if (typeof clientStep.result.status !== 'string' || !CLIENT_RESULT_STATUSES.has(clientStep.result.status)) {
+        throw new OnlineHttpError(400, 'invalid_run', '测试状态里的步骤结果无效。');
+      }
+      step.result = clientStep.result as unknown as StepResult;
+    }
+  }
+  recomputeRunStatus(run);
+  return run;
+}
+
+function reportFor(run: RunRecord) {
+  return buildReport(run, getAdapter(run.target.protocol).capabilities);
 }
 
 export function createOnlineHandler(options: OnlineHandlerOptions): (request: Request) => Promise<Response> {
@@ -371,156 +377,45 @@ export function createOnlineHandler(options: OnlineHandlerOptions): (request: Re
       if (path === '/api/auth/session' && method === 'GET') {
         const user = authenticate(request, env, now());
         if (!user) return errorResponse(401, 'unauthorized', '尚未登录。');
-        return json({ user: { id: user.id, role: user.role, isAdmin: isAdmin(user) } });
+        return json({
+          user: { id: user.id, role: user.role, isAdmin: isAdmin(user) },
+          access: accessForUser(user, env),
+        });
       }
 
       if (path === '/api/auth/logout' && method === 'POST') {
         return json({ ok: true }, 200, { 'set-cookie': clearSessionCookie(cookieSecure) });
       }
 
-      // Everything below needs a valid new-api-backed session and a configured store.
       const user = requireUser(request, env, now());
-      if (!options.store) {
-        return errorResponse(503, 'store_not_configured', '在线存储还未配置。');
-      }
-      const store = options.store;
 
-      if (path.startsWith('/api/admin/')) {
-        if (!isAdmin(user)) {
-          throw new OnlineHttpError(403, 'admin_required', '只有管理员可以管理评审模型配置。');
-        }
-
-        if (path === '/api/admin/capabilities' && method === 'GET') {
-          const records = await store.listCapabilities();
-          return json({ capabilities: records.map(capabilityView) });
-        }
-
-        if (path === '/api/admin/capabilities' && method === 'POST') {
-          const input = validateCapabilityBody(await readJson(request), null);
-          if (!env.MST_CONFIG_KEY) {
-            throw new OnlineHttpError(503, 'config_key_not_configured', '在线配置加密主密钥还未配置。');
-          }
-          const updatedAt = now();
-          const encryptedSecret = encryptSecret(input.apiKey as string, env.MST_CONFIG_KEY);
-          const record: CapabilityRecord = {
-            id: randomUUID(),
-            label: input.label,
-            kind: 'judge',
-            protocol: input.protocol,
-            baseUrl: input.baseUrl,
-            model: input.model,
-            encryptedSecret,
-            secretHint: secretHint(input.apiKey as string),
-            timeoutMs: input.timeoutMs,
-            maxOutputTokens: input.maxOutputTokens,
-            enabled: input.enabled,
-            updatedBy: user.id,
-            updatedAt: updatedAt.toISOString(),
-          };
-          await store.createCapability(record);
-          return json({ capability: capabilityView(record) }, 201);
-        }
-
-        const capabilityMatch = /^\/api\/admin\/capabilities\/([^/]+)$/.exec(path);
-        if (capabilityMatch && method === 'PUT') {
-          const id = decodeURIComponent(capabilityMatch[1]);
-          const existing = await store.getCapability(id);
-          if (!existing) throw new OnlineHttpError(404, 'capability_not_found', '找不到这个评审模型配置。');
-          const input = validateCapabilityBody(await readJson(request), existing);
-          let encryptedSecret = existing.encryptedSecret;
-          let hint = existing.secretHint;
-          if (input.apiKey) {
-            if (!env.MST_CONFIG_KEY) {
-              throw new OnlineHttpError(503, 'config_key_not_configured', '在线配置加密主密钥还未配置。');
-            }
-            encryptedSecret = encryptSecret(input.apiKey, env.MST_CONFIG_KEY);
-            hint = secretHint(input.apiKey);
-          }
-          const record: CapabilityRecord = {
-            ...existing,
-            label: input.label,
-            protocol: input.protocol,
-            baseUrl: input.baseUrl,
-            model: input.model,
-            encryptedSecret,
-            secretHint: hint,
-            timeoutMs: input.timeoutMs,
-            maxOutputTokens: input.maxOutputTokens,
-            enabled: input.enabled,
-            updatedBy: user.id,
-            updatedAt: now().toISOString(),
-          };
-          await store.saveCapability(record);
-          return json({ capability: capabilityView(record) });
-        }
-        if (capabilityMatch && method === 'DELETE') {
-          const removed = await store.deleteCapability(decodeURIComponent(capabilityMatch[1]));
-          if (!removed) throw new OnlineHttpError(404, 'capability_not_found', '找不到这个评审模型配置。');
-          return json({ ok: true });
-        }
-
-        throw new OnlineHttpError(404, 'not_found', '接口不存在。');
-      }
-
-      if (path === '/api/runs' && method === 'GET') {
-        const runs = await store.listRuns(user.id);
-        return json({ runs: runs.map((item) => summarize(item.run)) });
-      }
-
-      if (path === '/api/runs' && method === 'POST') {
+      if (path === '/api/test/start' && method === 'POST') {
+        requireAccess(user, env);
         const input = validateCreateBody(await readJson(request));
         const capabilities = getAdapter(input.protocol).capabilities;
-        // The Runner applies the real egress policy. This check rejects malformed
-        // and obviously disallowed base addresses early without resolving DNS.
-        const policy = {
-          allowPrivateNetwork: true,
-          allowInsecureHttp: true,
-          allowedPorts: null,
-          timeoutMs: 1,
-          maxResponseBytes: 1,
-        };
         let run: RunRecord;
         try {
-          run = createRunRecord(input, capabilities, policy);
+          run = createRunRecord(input, capabilities, INPUT_SHAPE_POLICY);
         } catch (error) {
-          const serviceError = asServiceError(error);
-          throw new OnlineHttpError(400, serviceError.kind, serviceError.message);
+          const mapped = asServiceError(error);
+          throw new OnlineHttpError(400, mapped.kind, mapped.message);
         }
-        try {
-          await store.createRun(user.id, run, quotaLimits(env));
-        } catch (error) {
-          mapStoreError(error);
-        }
-        return json(
-          { run: toPublicRun(run), report: buildReport(run, capabilities) },
-          201,
-        );
+        return json({ run, report: reportFor(run) }, 201);
       }
 
-      const stepMatch = /^\/api\/runs\/([^/]+)\/steps\/(.+)$/.exec(path);
-      if (stepMatch && method === 'POST') {
-        const runId = decodeURIComponent(stepMatch[1]);
-        const stepId = decodeURIComponent(stepMatch[2]);
-        const stored = await store.getRun(user.id, runId);
-        if (!stored) throw new OnlineHttpError(404, 'run_not_found', '找不到这次测试。');
-        const run = stored.run;
-        const step = run.steps.find((candidate) => candidate.id === stepId);
-        if (!step) throw new OnlineHttpError(404, 'step_not_found', '找不到这个测试步骤。');
-        const capabilities = getAdapter(run.target.protocol).capabilities;
-        if (step.result) {
-          return json({ run: toPublicRun(run), report: buildReport(run, capabilities) });
-        }
-        if (run.status === 'cancelled' || run.status === 'completed' || run.status === 'partial') {
-          throw new OnlineHttpError(409, 'run_closed', '这次测试已经结束，不能再执行步骤。');
-        }
-        if (run.steps.some((candidate) => candidate.ordinal < step.ordinal && !candidate.result)) {
-          throw new OnlineHttpError(409, 'step_out_of_order', '请按顺序执行测试步骤。');
-        }
+      if (path === '/api/test/step' && method === 'POST') {
+        requireAccess(user, env);
         const body = await readJson(request);
-        const apiKey = body.apiKey;
-        if (typeof apiKey !== 'string' || !apiKey.trim()) {
-          throw new OnlineHttpError(400, 'missing_api_key', '请填写 API Key。');
+        const run = reviveRun(body.run);
+        const apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
+        if (!apiKey) throw new OnlineHttpError(400, 'missing_api_key', '请填写 API Key。');
+
+        if (run.status === 'cancelled' || run.status === 'completed' || run.status === 'partial') {
+          return json({ run, report: reportFor(run) });
         }
+        const step = nextPendingStep(run);
+        if (!step) return json({ run, report: reportFor(run) });
+
         const runnerUrl = env.MST_RUNNER_URL;
         const runnerSecret = env.MST_RUNNER_SECRET;
         if (!runnerUrl || !runnerSecret) {
@@ -534,7 +429,7 @@ export function createOnlineHandler(options: OnlineHandlerOptions): (request: Re
           baseUrl: run.target.baseUrl,
           model: run.target.model,
           input: material.input,
-          apiKey: apiKey.trim(),
+          apiKey,
         };
         const runnerBody = JSON.stringify(payload);
         const runnerToken = issueRunnerToken(run.id, step.id, runnerBody, runnerSecret, now());
@@ -545,7 +440,7 @@ export function createOnlineHandler(options: OnlineHandlerOptions): (request: Re
           if (error instanceof OnlineHttpError) throw error;
           throw new OnlineHttpError(502, 'runner_unavailable', '测试执行器暂时不可用。');
         }
-        let stepResult;
+        let stepResult: StepResult;
         if (runnerResult.ok && runnerResult.invocation) {
           stepResult = evaluateInvocation(step, material, runnerResult.invocation, startedAt);
         } else if (!runnerResult.ok && runnerResult.error) {
@@ -557,60 +452,21 @@ export function createOnlineHandler(options: OnlineHandlerOptions): (request: Re
         if (shouldAbortAfterStep(step, stepResult)) {
           markRemainingSkipped(run, step.ordinal + 1);
         }
-        try {
-          await store.saveRun(user.id, run, stored.version);
-        } catch (error) {
-          mapStoreError(error);
-        }
-        return json({ run: toPublicRun(run), report: buildReport(run, capabilities) });
+        return json({ run, report: reportFor(run) });
       }
 
-      const cancelMatch = /^\/api\/runs\/([^/]+)\/cancel$/.exec(path);
-      if (cancelMatch && method === 'POST') {
-        const runId = decodeURIComponent(cancelMatch[1]);
-        const stored = await store.getRun(user.id, runId);
-        if (!stored) throw new OnlineHttpError(404, 'run_not_found', '找不到这次测试。');
-        const run = stored.run;
+      if (path === '/api/test/cancel' && method === 'POST') {
+        requireAccess(user, env);
+        const body = await readJson(request);
+        const run = reviveRun(body.run);
         cancelRun(run, now());
-        try {
-          await store.saveRun(user.id, run, stored.version);
-        } catch (error) {
-          mapStoreError(error);
-        }
-        return json({
-          run: toPublicRun(run),
-          report: buildReport(run, getAdapter(run.target.protocol).capabilities),
-        });
-      }
-
-      const runMatch = /^\/api\/runs\/([^/]+)$/.exec(path);
-      if (runMatch && method === 'GET') {
-        const stored = await store.getRun(user.id, decodeURIComponent(runMatch[1]));
-        if (!stored) throw new OnlineHttpError(404, 'run_not_found', '找不到这次测试。');
-        return json({
-          run: toPublicRun(stored.run),
-          report: buildReport(stored.run, getAdapter(stored.run.target.protocol).capabilities),
-        });
-      }
-      if (runMatch && method === 'DELETE') {
-        const deleted = await store.deleteRun(user.id, decodeURIComponent(runMatch[1]));
-        if (!deleted) throw new OnlineHttpError(404, 'run_not_found', '找不到这次测试。');
-        return json({ ok: true });
+        return json({ run, report: reportFor(run) });
       }
 
       return errorResponse(404, 'not_found', '接口不存在。');
     } catch (error) {
       if (error instanceof OnlineHttpError) {
         return errorResponse(error.status, error.code, error.message);
-      }
-      if (error instanceof OnlineStoreError) {
-        try {
-          mapStoreError(error);
-        } catch (mapped) {
-          if (mapped instanceof OnlineHttpError) {
-            return errorResponse(mapped.status, mapped.code, mapped.message);
-          }
-        }
       }
       console.error('Unhandled online request error');
       return errorResponse(500, 'internal_error', '服务器内部错误。');

@@ -13,13 +13,11 @@ import {
   verifySsoToken,
 } from '../src/online/auth.js';
 import { createOnlineHandler, type OnlineEnv, type RunnerCaller, type RunnerHttpResult } from '../src/online/handler.js';
-import { decryptSecret, encryptSecret } from '../src/online/crypto.js';
 import {
   handleRunnerRequest,
   issueRunnerToken,
   type RunnerPayload,
 } from '../src/online/runner.js';
-import { MemoryOnlineStore } from '../src/online/store.js';
 import { smartOpenAIChatResponse } from './smart-openai.js';
 import { startMockServer } from './helpers.js';
 
@@ -49,6 +47,24 @@ function onlineEnv(extra: Partial<OnlineEnv> = {}): OnlineEnv {
   };
 }
 
+function cookieFor(id: string, role = 0): string {
+  const token = issueSessionToken({ id, role, status: 1 }, SECRETS.session);
+  return `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`;
+}
+
+function makeRequest(origin: string) {
+  return (path: string, init: { method?: string; cookie?: string; body?: unknown; origin?: string } = {}) => {
+    const headers: Record<string, string> = {};
+    if (init.cookie) headers.cookie = init.cookie;
+    if (init.origin) headers.origin = init.origin;
+    return new Request(`${origin}${path}`, {
+      method: init.method ?? 'GET',
+      headers,
+      ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+    });
+  };
+}
+
 test('SSO and session tokens verify claims, audience and expiry', () => {
   const now = new Date('2026-01-01T00:00:00Z');
   const sso = issueSsoToken({ id: '42', role: 10, status: 1 }, SECRETS.sso, now);
@@ -73,7 +89,7 @@ test('Runner authenticates its service token and rejects tampering', async () =>
     },
     ADAPTERS['openai-chat'].capabilities,
     runnerPolicy,
-    { id: 'runner-run', seed: 'runner-seed' },
+    { id: 'runner-run', seed: '0123456789abcdef0123456789abcdef' },
   );
   const step = run.steps[0];
   const material = materializeStep(run, step);
@@ -150,10 +166,9 @@ test('Runner authenticates its service token and rejects tampering', async () =>
   }
 });
 
-test('online flow uses new-api SSO, memory quota, runner and per-user reports', async () => {
+test('online flow is stateless, invite-gated and never stores a server-side run', async () => {
   const upstream = await startMockServer(smartOpenAIChatResponse);
-  const env = onlineEnv();
-  const store = new MemoryOnlineStore();
+  const env = onlineEnv({ MST_ALLOWED_USER_IDS: '42' });
   const runnerCalls: string[] = [];
   const invokeRunner: RunnerCaller = async ({ body, token }) => {
     assert.ok(token);
@@ -170,24 +185,28 @@ test('online flow uses new-api SSO, memory quota, runner and per-user reports', 
     runnerCalls.push(body);
     return (await response.json()) as RunnerHttpResult;
   };
-  const handler = createOnlineHandler({ env, store, invokeRunner });
   const origin = 'https://test.example';
-  const request = (path: string, init: { method?: string; cookie?: string; body?: unknown; origin?: string } = {}) => {
-    const headers: Record<string, string> = {};
-    if (init.cookie) headers.cookie = init.cookie;
-    if (init.origin) headers.origin = init.origin;
-    return new Request(`${origin}${path}`, {
-      method: init.method ?? 'GET',
-      headers,
-      ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
-    });
-  };
+  const request = makeRequest(origin);
   try {
+    const cookie = cookieFor('42');
+    const otherCookie = cookieFor('43');
+    let handler = createOnlineHandler({ env, invokeRunner });
+
     const configResponse = await handler(request('/api/config'));
     const config = (await configResponse.json()) as Record<string, any>;
     assert.equal(config.mode, 'online');
     assert.equal(config.features.login, true);
+    assert.equal(config.features.localHistory, true);
+    assert.equal(config.features.quota, false);
+    assert.equal(config.features.adminCapabilities, false);
     assert.equal(config.loginUrl, 'https://newapi.example/api/model-test/start');
+
+    const session = (await (await handler(request('/api/auth/session', { cookie }))).json()) as Record<string, any>;
+    assert.equal(session.user.id, '42');
+    assert.equal(session.access.allowed, true);
+    assert.equal(session.access.mode, 'allowlist');
+    const otherSession = (await (await handler(request('/api/auth/session', { cookie: otherCookie }))).json()) as Record<string, any>;
+    assert.equal(otherSession.access.allowed, false);
 
     const login = await handler(request('/api/auth/login'));
     assert.equal(login.status, 302);
@@ -196,60 +215,56 @@ test('online flow uses new-api SSO, memory quota, runner and per-user reports', 
     const sso = issueSsoToken({ id: '42', role: 0, status: 1 }, SECRETS.sso);
     const callback = await handler(request(`/api/auth/callback?token=${encodeURIComponent(sso)}`));
     assert.equal(callback.status, 302);
-    const setCookie = callback.headers.get('set-cookie') ?? '';
-    assert.ok(setCookie.startsWith(`${SESSION_COOKIE_NAME}=`));
-    const cookie = setCookie.split(';')[0];
-    assert.equal(JSON.stringify(await (await handler(request('/api/auth/session', { cookie }))).json()).includes('isAdmin":false'), true);
+    assert.ok((callback.headers.get('set-cookie') ?? '').startsWith(`${SESSION_COOKIE_NAME}=`));
 
-    const noAuth = await handler(request('/api/runs'));
-    assert.equal(noAuth.status, 401);
+    const startBody = { protocol: 'openai-chat', baseUrl: `${upstream.url}/v1`, model: 'mock-model', suite: 'quick' };
+    assert.equal((await handler(request('/api/test/start', { method: 'POST', body: startBody }))).status, 401);
     const wrongOrigin = await handler(
-      request('/api/runs', {
-        method: 'POST',
-        cookie,
-        origin: 'https://evil.example',
-        body: { protocol: 'openai-chat', baseUrl: `${upstream.url}/v1`, model: 'mock-model', suite: 'quick' },
-      }),
+      request('/api/test/start', { method: 'POST', cookie, origin: 'https://evil.example', body: startBody }),
     );
     assert.equal(wrongOrigin.status, 403);
-
-    const create = await handler(
-      request('/api/runs', {
-        method: 'POST',
-        cookie,
-        origin,
-        body: { protocol: 'openai-chat', baseUrl: `${upstream.url}/v1`, model: 'mock-model', suite: 'quick' },
-      }),
+    const denied = await handler(
+      request('/api/test/start', { method: 'POST', cookie: otherCookie, origin, body: startBody }),
     );
-    assert.equal(create.status, 201);
-    const created = (await create.json()) as Record<string, any>;
-    const runId = created.run.id as string;
-    assert.equal(created.run.seed, undefined);
+    assert.equal(denied.status, 403);
+    assert.equal(((await denied.json()) as any).error.code, 'not_invited');
 
-    const second = await handler(
-      request('/api/runs', {
-        method: 'POST',
-        cookie,
-        origin,
-        body: { protocol: 'openai-chat', baseUrl: `${upstream.url}/v1`, model: 'mock-model', suite: 'quick' },
-      }),
+    const createdResponse = await handler(
+      request('/api/test/start', { method: 'POST', cookie, origin, body: startBody }),
     );
-    assert.equal(second.status, 429);
+    assert.equal(createdResponse.status, 201);
+    const created = (await createdResponse.json()) as Record<string, any>;
+    assert.equal(typeof created.run.seed, 'string');
+    assert.equal(created.run.seed.length, 48);
+    const originalLabel = created.run.steps[0].label;
+    assert.equal(created.run.status, 'pending');
 
-    let run = created.run;
-    let report = created.report;
+    // Tamper with the browser-owned plan; the server must rebuild its own plan.
+    const tampered = structuredClone(created.run);
+    tampered.steps[0].label = 'browser-tampered';
+    tampered.steps[0].scenario = 'modality.video';
+
+    // A brand-new handler instance must be able to continue from browser state alone.
+    handler = createOnlineHandler({ env, invokeRunner });
+    const stepResponse = await handler(
+      request('/api/test/step', { method: 'POST', cookie, origin, body: { run: tampered, apiKey: 'sk-online-secret' } }),
+    );
+    assert.equal(stepResponse.status, 200);
+    const firstStep = (await stepResponse.json()) as Record<string, any>;
+    assert.equal(firstStep.run.steps[0].label, originalLabel);
+    let run = firstStep.run;
+    let report = firstStep.report;
+
+    // Each step can come back from the browser; no server-side run ID lookup exists.
+    let guard = 0;
     while (run.steps.some((step: { result?: unknown }) => !step.result)) {
-      const step = run.steps.find((candidate: { result?: unknown }) => !candidate.result);
-      const response = await handler(
-        request(`/api/runs/${encodeURIComponent(runId)}/steps/${encodeURIComponent(step.id)}`, {
-          method: 'POST',
-          cookie,
-          origin,
-          body: { apiKey: 'sk-online-secret' },
-        }),
+      guard += 1;
+      assert.ok(guard <= 20, 'test should terminate');
+      const next = await handler(
+        request('/api/test/step', { method: 'POST', cookie, origin, body: { run, apiKey: 'sk-online-secret' } }),
       );
-      assert.equal(response.status, 200);
-      const payload = (await response.json()) as Record<string, any>;
+      assert.equal(next.status, 200);
+      const payload = (await next.json()) as Record<string, any>;
       run = payload.run;
       report = payload.report;
     }
@@ -257,133 +272,73 @@ test('online flow uses new-api SSO, memory quota, runner and per-user reports', 
     assert.equal(report.cache.status, 'observed');
     assert.equal(runnerCalls.length, run.steps.length);
     assert.equal(JSON.stringify(report).includes('sk-online-secret'), false);
+    assert.equal(JSON.stringify(run).includes('sk-online-secret'), false);
 
-    const lastStep = run.steps[0];
     const before = runnerCalls.length;
-    const idempotent = await handler(
-      request(`/api/runs/${encodeURIComponent(runId)}/steps/${encodeURIComponent(lastStep.id)}`, {
-        method: 'POST',
-        cookie,
-        origin,
-        body: { apiKey: 'sk-online-secret' },
-      }),
+    const repeated = await handler(
+      request('/api/test/step', { method: 'POST', cookie, origin, body: { run, apiKey: 'sk-online-secret' } }),
     );
-    assert.equal(idempotent.status, 200);
+    assert.equal(repeated.status, 200);
     assert.equal(runnerCalls.length, before);
 
-    const otherSession = issueSessionToken({ id: '43', role: 0, status: 1 }, SECRETS.session);
-    const otherCookie = `${SESSION_COOKIE_NAME}=${encodeURIComponent(otherSession)}`;
-    const otherRead = await handler(request(`/api/runs/${encodeURIComponent(runId)}`, { cookie: otherCookie }));
-    assert.equal(otherRead.status, 404);
+    // Start is not a server-side quota gate: a browser can keep creating runs.
+    const again = await handler(
+      request('/api/test/start', { method: 'POST', cookie, origin, body: startBody }),
+    );
+    assert.equal(again.status, 201);
+    const fresh = (await again.json()) as Record<string, any>;
+    const beforeCancel = runnerCalls.length;
+    const cancelled = await handler(
+      request('/api/test/cancel', { method: 'POST', cookie, origin, body: { run: fresh.run } }),
+    );
+    assert.equal(cancelled.status, 200);
+    const cancelledPayload = (await cancelled.json()) as Record<string, any>;
+    assert.equal(cancelledPayload.run.status, 'cancelled');
+    assert.equal(runnerCalls.length, beforeCancel);
 
-    const history = (await (await handler(request('/api/runs', { cookie }))).json()) as Record<string, any>;
-    assert.equal(history.runs.length, 1);
-    assert.equal(history.runs[0].status, 'completed');
-
-    const remove = await handler(request(`/api/runs/${encodeURIComponent(runId)}`, { method: 'DELETE', cookie }));
-    assert.equal(remove.status, 200);
+    // History is only browser-owned, so the old server-side store endpoints are gone.
+    assert.equal((await handler(request('/api/runs', { cookie }))).status, 404);
+    assert.equal((await handler(request('/api/admin/capabilities', { cookie }))).status, 404);
   } finally {
     await upstream.close();
   }
 });
 
-test('admin capabilities are admin-only and their API keys are encrypted at rest', async () => {
-  const configKey = Buffer.alloc(32, 7).toString('base64');
-  const env = onlineEnv({ MST_CONFIG_KEY: configKey });
-  const store = new MemoryOnlineStore();
-  const handler = createOnlineHandler({ env, store });
+test('default access is admins only, allowlist IDs work, and an explicit allow-all opens it', async () => {
+  const upstream = await startMockServer(smartOpenAIChatResponse);
   const origin = 'https://test.example';
-  const adminSession = issueSessionToken({ id: '1', role: 10, status: 1 }, SECRETS.session);
-  const userSession = issueSessionToken({ id: '2', role: 0, status: 1 }, SECRETS.session);
-  const adminCookie = `${SESSION_COOKIE_NAME}=${encodeURIComponent(adminSession)}`;
-  const userCookie = `${SESSION_COOKIE_NAME}=${encodeURIComponent(userSession)}`;
-  const request = (path: string, init: { method?: string; cookie?: string; body?: unknown } = {}) =>
-    new Request(`${origin}${path}`, {
-      method: init.method ?? 'GET',
-      headers: {
-        ...(init.cookie ? { cookie: init.cookie } : {}),
-        ...(init.method && init.method !== 'GET' ? { origin } : {}),
-      },
-      ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
-    });
+  const request = makeRequest(origin);
+  try {
+    const defaultHandler = createOnlineHandler({ env: onlineEnv() });
+    const userCookie = cookieFor('43');
+    const adminCookie = cookieFor('1', 10);
 
-  const denied = await handler(
-    request('/api/admin/capabilities', { method: 'POST', cookie: userCookie, body: {} }),
-  );
-  assert.equal(denied.status, 403);
+    const adminSession = (await (await defaultHandler(request('/api/auth/session', { cookie: adminCookie }))).json()) as any;
+    assert.equal(adminSession.access.allowed, true);
+    const userSession = (await (await defaultHandler(request('/api/auth/session', { cookie: userCookie }))).json()) as any;
+    assert.equal(userSession.access.allowed, false);
+    assert.equal(userSession.access.mode, 'admins');
 
-  const created = await handler(
-    request('/api/admin/capabilities', {
-      method: 'POST',
-      cookie: adminCookie,
-      body: {
-        label: '语义评审',
-        protocol: 'openai-chat',
-        baseUrl: 'https://judge.example/v1',
-        model: 'judge-model',
-        apiKey: 'sk-judge-secret-1234',
-        timeoutMs: 20000,
-        maxOutputTokens: 128,
-        enabled: true,
-      },
-    }),
-  );
-  assert.equal(created.status, 201);
-  const createdPayload = (await created.json()) as { capability: Record<string, any> };
-  assert.equal(createdPayload.capability.secretHint, '••••1234');
-  assert.equal(JSON.stringify(createdPayload).includes('sk-judge-secret'), false);
-  assert.equal(createdPayload.capability.encryptedSecret, undefined);
-  const id = createdPayload.capability.id as string;
-  const stored = await store.getCapability(id);
-  assert.ok(stored);
-  assert.notEqual(stored.encryptedSecret, 'sk-judge-secret-1234');
-  assert.equal(decryptSecret(stored.encryptedSecret, configKey), 'sk-judge-secret-1234');
+    const startBody = { protocol: 'openai-chat', baseUrl: `${upstream.url}/v1`, model: 'mock-model', suite: 'quick' };
+    const adminStart = await defaultHandler(
+      request('/api/test/start', { method: 'POST', cookie: adminCookie, origin, body: startBody }),
+    );
+    assert.equal(adminStart.status, 201);
+    const denied = await defaultHandler(
+      request('/api/test/start', { method: 'POST', cookie: userCookie, origin, body: startBody }),
+    );
+    assert.equal(denied.status, 403);
 
-  const updated = await handler(
-    request(`/api/admin/capabilities/${encodeURIComponent(id)}`, {
-      method: 'PUT',
-      cookie: adminCookie,
-      body: {
-        label: '语义评审（新版）',
-        protocol: 'openai-chat',
-        baseUrl: 'https://judge.example/v1',
-        model: 'judge-model-2',
-        timeoutMs: 25000,
-        maxOutputTokens: 64,
-        enabled: false,
-      },
-    }),
-  );
-  assert.equal(updated.status, 200);
-  const updatedStored = await store.getCapability(id);
-  assert.equal(updatedStored?.model, 'judge-model-2');
-  assert.equal(updatedStored?.enabled, false);
-  assert.equal(decryptSecret(updatedStored?.encryptedSecret, configKey), 'sk-judge-secret-1234');
+    const allowAllHandler = createOnlineHandler({ env: onlineEnv({ MST_ALLOW_ALL_USERS: '1' }) });
+    const openSession = (await (await allowAllHandler(request('/api/auth/session', { cookie: userCookie }))).json()) as any;
+    assert.equal(openSession.access.allowed, true);
+    assert.equal(openSession.access.mode, 'all');
 
-  const list = (await (await handler(request('/api/admin/capabilities', { cookie: adminCookie }))).json()) as {
-    capabilities: Array<Record<string, unknown>>;
-  };
-  assert.equal(list.capabilities.length, 1);
-  assert.equal(JSON.stringify(list).includes('sk-judge-secret'), false);
-  assert.equal(list.capabilities[0].secretHint, '••••1234');
-
-  const removed = await handler(
-    request(`/api/admin/capabilities/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-      cookie: adminCookie,
-    }),
-  );
-  assert.equal(removed.status, 200);
-  assert.equal(await store.getCapability(id), null);
-});
-
-test('AES-GCM rejects a tampered envelope and a wrong key', () => {
-  const key = Buffer.alloc(32, 3).toString('base64');
-  const wrongKey = Buffer.alloc(32, 4).toString('base64');
-  const envelope = encryptSecret('secret-value', key);
-  assert.equal(decryptSecret(envelope, key), 'secret-value');
-  assert.throws(() => decryptSecret(envelope, wrongKey));
-  assert.throws(() =>
-    decryptSecret({ ...envelope, ciphertext: Buffer.from('tampered!!!').toString('base64') }, key),
-  );
+    const allowlistHandler = createOnlineHandler({ env: onlineEnv({ MST_ALLOWED_USER_IDS: '43,44' }) });
+    const allowSession = (await (await allowlistHandler(request('/api/auth/session', { cookie: userCookie }))).json()) as any;
+    assert.equal(allowSession.access.allowed, true);
+    assert.equal(allowSession.access.mode, 'allowlist');
+  } finally {
+    await upstream.close();
+  }
 });

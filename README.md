@@ -7,9 +7,10 @@
 ## 当前状态
 
 - 共享核心、四种协议适配器、离线服务和浏览器界面已经可以本地运行。
-- EdgeOne 在线控制函数、独立 Runner、new-api 一次性登录票据、管理员模型配置加密存储和基础额度检查已经实现。
-- 离线版可以打出当前平台单文件；在线部署与 PostgreSQL Data API 尚未在真实 EdgeOne 免费套餐上验证。
-- 评审模型目前可以配置，但尚未接入用户测试场景的语义评分。
+- EdgeOne 无状态控制函数、独立 Runner、new-api 一次性登录票据和邀请白名单已经实现。
+- 在线版不使用 PostgreSQL、KV 或 Blob，也不保存服务端 Run；结果只保存在当前浏览器。
+- 离线版可以打出当前平台单文件；在线部署尚未在真实 EdgeOne 免费套餐上验证。
+- 管理员评审配置、语义评分和跨设备历史不在当前方案内。
 - 尚未配置许可证。
 
 完整设计见 [docs/design.md](docs/design.md)。
@@ -48,9 +49,9 @@ npm test
 
 ## EdgeOne 在线版
 
-`npm run build:edgeone` 生成控制端和 Runner 两个 EdgeOne Cloud Functions 入口。部署、环境变量、PostgreSQL 迁移和没验证的事项见 [docs/deployment.md](docs/deployment.md)。
+`npm run build:edgeone` 生成控制端和 Runner 两个 EdgeOne Cloud Functions 入口。部署、邀请名单、环境变量和没验证的事项见 [docs/deployment.md](docs/deployment.md)。
 
-控制项目和 Runner 项目分开部署；Runner 不持有数据库、会话、SSO 或评审配置密钥。当前 `sql/001_init.sql` 已在真实 PostgreSQL 16 上验证建表、活跃任务限制和权限，但还没有在 EdgeOne 托管 PostgreSQL 的 Data API 上跑过。
+控制项目只持有 SSO、会话和 Runner 服务密钥；Runner 不持有 SSO、会话、new-api 令牌或任何数据库密钥。浏览器持有 Run 状态，控制函数每次从 `id + seed` 重建步骤计划后只执行下一步，没有服务端历史。默认只允许 new-api 管理员，通过 `MST_ALLOWED_USER_IDS` 添加邀请名单。
 
 ## 离线打包
 
@@ -73,12 +74,11 @@ node scripts/package-offline.mjs --target=linux-x64
 src/core/        测试规范、场景生成、指标、报告、地址和连接安全
 src/protocols/   OpenAI Chat、Responses、Anthropic Messages、Gemini 原生适配
 src/offline/     本地 HTTP 服务与文件存储
-src/online/      EdgeOne 控制函数、Runner、SSO、会话与加密配置
+src/online/      EdgeOne 无状态控制函数、Runner、SSO 与会话
 web/             共用的浏览器界面
 assets/          已提交的视频测试素材
 test/            自动化测试与本地模拟模型服务
 docs/            方案设计
-sql/             EdgeOne PostgreSQL 迁移
 cloud-functions/ EdgeOne 控制函数打包产物
 deploy/          Runner 项目的 EdgeOne 打包产物
 ```
@@ -91,10 +91,12 @@ deploy/          Runner 项目的 EdgeOne 打包产物
 - 缓存只根据接口返回的 usage 字段判定，不能把第二次变快当缓存命中。
 - “支持”必须是请求被接受并且固定答案检查通过；答错、拒答或超时是“无法确认”，不是“不支持”。
 - 协议没有标准输入格式时，模态标为不适用。普通 OpenAI Chat 不能假装测试视频理解。
-- 用户 API Key 不落库；在线 Runner 只拿到该步骤需要的凭证，不拥有数据库和评审密钥。
+- 用户 API Key 不落盘、不入浏览器历史；每个步骤只在内存中交给控制函数和 Runner。
 
 ## 安全说明
 
-在线 Runner 必须和 new-api 的 CCE 内网、数据库、管理员模型配置分开。共享核心已经包含：只允许 HTTP(S)、无内嵌凭据、解析后检查公网地址、固定实际连接地址、不跟随重定向、超时与响应大小上限。生产部署还需要确认 EdgeOne 的运行环境没有可意外访问的 VPC 或元数据路径。
+在线 Runner 必须和 new-api 的 CCE 内网、数据库、管理员配置分开。共享核心已经包含：只允许 HTTP(S)、无内嵌凭据、解析后检查公网地址、固定实际连接地址、不跟随重定向、超时与响应大小上限。生产部署还需要确认 EdgeOne 的运行环境没有可意外访问的 VPC 或元数据路径。
+
+在线版没有严格账号配额：默认邀请名单只允许管理员，其他用户需要明确加入 `MST_ALLOWED_USER_IDS`；也可以设置 `MST_ALLOW_ALL_USERS=1` 开放给全部登录用户。开放前应配好 EdgeOne WAF/预算限制，并接受无法原子限制每用户次数。
 
 离线版在用户自己的机器上运行，允许私网目标；这不是在线版的威胁模型。

@@ -509,49 +509,6 @@ select:focus {
   font-size: 12px;
 }
 
-.check-line {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--ink);
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.check-line input {
-  accent-color: var(--accent);
-}
-
-.capability-list {
-  display: grid;
-  gap: 11px;
-}
-
-.capability-card {
-  display: grid;
-  gap: 7px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: #fffefb;
-  padding: 16px 17px;
-}
-
-.capability-title {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.capability-title strong {
-  font-size: 15px;
-  overflow-wrap: anywhere;
-}
-
-.capability-card p {
-  margin: 0;
-}
-
 .form-error,
 .run-error {
   margin: 0;

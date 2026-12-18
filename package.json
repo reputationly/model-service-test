@@ -1,6 +1,6 @@
 {
   "name": "model-service-test",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "Generic model service checks for online and offline use",
@@ -16,7 +16,6 @@
     "build:edgeone": "npm run build && node scripts/build-edgeone.mjs"
   },
   "dependencies": {
-    "@edgeone/makers-pg": "^0.0.2",
     "ipaddr.js": "^2.2.0"
   },
   "devDependencies": {

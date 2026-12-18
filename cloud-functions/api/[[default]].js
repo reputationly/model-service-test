@@ -811,9 +811,6 @@ var require_ipaddr = __commonJS((exports, module) => {
   })(exports);
 });
 
-// src/online/handler.ts
-import { randomUUID as randomUUID2 } from "node:crypto";
-
 // src/core/errors.ts
 class ServiceError extends Error {
   kind;
@@ -868,6 +865,192 @@ function looksLikeUnsupportedInput(status, message) {
   const mentionsRejection = /(not supported|unsupported|unrecognized|invalid|does not support|only supports|not allowed)/.test(normalized);
   return mentionsInput && mentionsRejection;
 }
+
+// src/core/report.ts
+function valuesByMetric(steps, getter) {
+  const values = [];
+  for (const step of steps) {
+    if (step.result?.status !== "completed" || !step.result.metrics)
+      continue;
+    const value = getter(step.result.metrics);
+    if (value !== null && Number.isFinite(value)) {
+      values.push(value);
+    }
+  }
+  return values;
+}
+function range(values) {
+  if (values.length === 0)
+    return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  const median = sorted.length % 2 === 0 ? (sorted[middle - 1] + sorted[middle]) / 2 : sorted[middle];
+  return {
+    count: sorted.length,
+    median: Math.round(median * 100) / 100,
+    min: Math.round(sorted[0] * 100) / 100,
+    max: Math.round(sorted[sorted.length - 1] * 100) / 100
+  };
+}
+function scenarioReport(run, scenario, label) {
+  const steps = run.steps.filter((step) => step.scenario === scenario && step.variant !== "warmup");
+  const completed = steps.filter((step) => step.result?.status === "completed");
+  const checked = completed.filter((step) => typeof step.result?.check?.passed === "boolean");
+  const correct = checked.filter((step) => step.result?.check?.passed === true);
+  return {
+    scenario,
+    label,
+    plannedSamples: steps.length,
+    completedSamples: completed.length,
+    correctSamples: correct.length,
+    checkedSamples: checked.length,
+    ttftMs: range(valuesByMetric(completed, (metrics) => metrics.ttftMs)),
+    ttftAnswerMs: range(valuesByMetric(completed, (metrics) => metrics.ttftAnswerMs)),
+    tpotMs: range(valuesByMetric(completed, (metrics) => metrics.tpotMs)),
+    outputTokensPerSecond: range(valuesByMetric(completed, (metrics) => metrics.outputTokensPerSecond)),
+    totalMs: range(valuesByMetric(completed, (metrics) => metrics.totalMs))
+  };
+}
+function cacheRound(run, variant) {
+  const step = run.steps.find((candidate) => candidate.scenario === "cache.prefix" && candidate.variant === variant);
+  if (!step)
+    return null;
+  const metrics = step.result?.metrics;
+  return {
+    stepId: step.id,
+    completed: step.result?.status === "completed" && Boolean(metrics),
+    inputTokens: metrics?.inputTokens ?? null,
+    cacheReadInputTokens: metrics?.cacheReadInputTokens ?? null,
+    cacheWriteInputTokens: metrics?.cacheWriteInputTokens ?? null,
+    cacheHitRate: metrics?.cacheHitRate ?? null,
+    errorKind: step.result?.error?.kind ?? null
+  };
+}
+function buildCacheReport(run) {
+  const cold = cacheRound(run, "cold");
+  const warm = cacheRound(run, "warm");
+  if (!cold && !warm) {
+    return {
+      status: "not_applicable",
+      message: "This run did not include the fixed-prefix cache scenario.",
+      cold: null,
+      warm: null
+    };
+  }
+  if (!cold?.completed || !warm?.completed) {
+    return {
+      status: "not_completed",
+      message: "The cold or warm cache request did not complete, so cache hit cannot be determined.",
+      cold,
+      warm
+    };
+  }
+  if (warm.cacheReadInputTokens === null) {
+    return {
+      status: "not_observable",
+      message: "The interface did not return a cache-read usage field for the warm request.",
+      cold,
+      warm
+    };
+  }
+  if (warm.cacheReadInputTokens > 0) {
+    return {
+      status: "observed",
+      message: "The warm request reported cached input tokens read from the provider cache.",
+      cold,
+      warm
+    };
+  }
+  return {
+    status: "not_observed",
+    message: "The warm request completed but reported zero cached input tokens.",
+    cold,
+    warm
+  };
+}
+function modalityReport(run, capabilities) {
+  const reports = [];
+  for (const modality of ["image", "audio", "video"]) {
+    const step = run.steps.find((candidate) => candidate.scenario === `modality.${modality}`);
+    if (step?.result?.capability) {
+      reports.push({
+        modality,
+        status: step.result.capability.status,
+        reason: step.result.capability.reason ?? ""
+      });
+      continue;
+    }
+    if (!capabilities.modalities.includes(modality)) {
+      reports.push({
+        modality,
+        status: "not_applicable",
+        reason: "The selected protocol has no standard input format for this modality."
+      });
+      continue;
+    }
+    reports.push({
+      modality,
+      status: "not_tested",
+      reason: step ? "This step did not finish and no capability conclusion is available." : "This modality was not included."
+    });
+  }
+  return reports;
+}
+function modalityWord(report) {
+  const name = report.modality === "image" ? "图片" : report.modality === "audio" ? "音频" : "视频";
+  if (report.status === "supported")
+    return `${name}支持`;
+  if (report.status === "rejected")
+    return `${name}被拒绝`;
+  if (report.status === "inconclusive")
+    return `${name}无法确认`;
+  if (report.status === "not_tested")
+    return `${name}未测`;
+  return `${name}不适用`;
+}
+function buildSummary(run, performance2, modalities, cache) {
+  const basic = performance2.find((scenario) => scenario.scenario === "text.basic");
+  const text = basic && basic.completedSamples > 0 ? "文字接口可用" : "文字接口未完成可用测试";
+  const modalityText = modalities.map(modalityWord).join("；");
+  const cacheText = cache.status === "observed" ? "缓存观测到命中" : cache.status === "not_observed" ? "缓存未观测到读取" : cache.status === "not_observable" ? "缓存无法观测" : cache.status === "not_completed" ? "缓存测试未完成" : "缓存测试不适用";
+  return `${text}；${modalityText}；${cacheText}。`;
+}
+function buildReport(run, capabilities) {
+  const performance2 = [
+    scenarioReport(run, "text.basic", "短问答"),
+    scenarioReport(run, "text.long-output", "持续输出"),
+    scenarioReport(run, "context.long", "长输入")
+  ];
+  const cache = buildCacheReport(run);
+  const modalities = modalityReport(run, capabilities);
+  const notes = [
+    "性能数字从测试执行端发出请求开始计时，包含连接和网络开销；它不是纯模型推理速度。",
+    "缓存结论只依据接口返回的用量字段；未观测到不等于该服务不支持缓存。",
+    "本报告只说明本次目标、协议、模型和测试规范下的结果，不判断模型厂商或上游。"
+  ];
+  if (run.steps.some((step) => step.result?.metrics && step.result.metrics.ttftMs === null)) {
+    notes.push("至少一个步骤没有可用的流式首 token 时间，因此该步骤不参与 TTFT 和 TPOT 统计。");
+  }
+  const finishedAt = [...run.steps].map((step) => step.result?.finishedAt).filter((value) => Boolean(value)).sort().at(-1) ?? run.updatedAt;
+  return {
+    schemaVersion: "1",
+    summary: buildSummary(run, performance2, modalities, cache),
+    runId: run.id,
+    suite: run.suite,
+    suiteVersion: run.suiteVersion,
+    target: run.target,
+    createdAt: run.createdAt,
+    finishedAt,
+    performance: performance2,
+    cache,
+    modalities,
+    notes,
+    steps: run.steps
+  };
+}
+
+// src/core/runs.ts
+import { randomBytes, randomUUID } from "node:crypto";
 
 // src/core/http.ts
 var import_ipaddr = __toESM(require_ipaddr(), 1);
@@ -1061,192 +1244,6 @@ async function readTextLimited(stream, maxBytes) {
 function safeErrorSummary(value) {
   return sanitizeMessage(value.replace(/Bearer\s+[A-Za-z0-9._-]+/gi, "Bearer [redacted]"));
 }
-
-// src/core/report.ts
-function valuesByMetric(steps, getter) {
-  const values = [];
-  for (const step of steps) {
-    if (step.result?.status !== "completed" || !step.result.metrics)
-      continue;
-    const value = getter(step.result.metrics);
-    if (value !== null && Number.isFinite(value)) {
-      values.push(value);
-    }
-  }
-  return values;
-}
-function range(values) {
-  if (values.length === 0)
-    return null;
-  const sorted = [...values].sort((a, b) => a - b);
-  const middle = Math.floor(sorted.length / 2);
-  const median = sorted.length % 2 === 0 ? (sorted[middle - 1] + sorted[middle]) / 2 : sorted[middle];
-  return {
-    count: sorted.length,
-    median: Math.round(median * 100) / 100,
-    min: Math.round(sorted[0] * 100) / 100,
-    max: Math.round(sorted[sorted.length - 1] * 100) / 100
-  };
-}
-function scenarioReport(run, scenario, label) {
-  const steps = run.steps.filter((step) => step.scenario === scenario && step.variant !== "warmup");
-  const completed = steps.filter((step) => step.result?.status === "completed");
-  const checked = completed.filter((step) => typeof step.result?.check?.passed === "boolean");
-  const correct = checked.filter((step) => step.result?.check?.passed === true);
-  return {
-    scenario,
-    label,
-    plannedSamples: steps.length,
-    completedSamples: completed.length,
-    correctSamples: correct.length,
-    checkedSamples: checked.length,
-    ttftMs: range(valuesByMetric(completed, (metrics) => metrics.ttftMs)),
-    ttftAnswerMs: range(valuesByMetric(completed, (metrics) => metrics.ttftAnswerMs)),
-    tpotMs: range(valuesByMetric(completed, (metrics) => metrics.tpotMs)),
-    outputTokensPerSecond: range(valuesByMetric(completed, (metrics) => metrics.outputTokensPerSecond)),
-    totalMs: range(valuesByMetric(completed, (metrics) => metrics.totalMs))
-  };
-}
-function cacheRound(run, variant) {
-  const step = run.steps.find((candidate) => candidate.scenario === "cache.prefix" && candidate.variant === variant);
-  if (!step)
-    return null;
-  const metrics = step.result?.metrics;
-  return {
-    stepId: step.id,
-    completed: step.result?.status === "completed" && Boolean(metrics),
-    inputTokens: metrics?.inputTokens ?? null,
-    cacheReadInputTokens: metrics?.cacheReadInputTokens ?? null,
-    cacheWriteInputTokens: metrics?.cacheWriteInputTokens ?? null,
-    cacheHitRate: metrics?.cacheHitRate ?? null,
-    errorKind: step.result?.error?.kind ?? null
-  };
-}
-function buildCacheReport(run) {
-  const cold = cacheRound(run, "cold");
-  const warm = cacheRound(run, "warm");
-  if (!cold && !warm) {
-    return {
-      status: "not_applicable",
-      message: "This run did not include the fixed-prefix cache scenario.",
-      cold: null,
-      warm: null
-    };
-  }
-  if (!cold?.completed || !warm?.completed) {
-    return {
-      status: "not_completed",
-      message: "The cold or warm cache request did not complete, so cache hit cannot be determined.",
-      cold,
-      warm
-    };
-  }
-  if (warm.cacheReadInputTokens === null) {
-    return {
-      status: "not_observable",
-      message: "The interface did not return a cache-read usage field for the warm request.",
-      cold,
-      warm
-    };
-  }
-  if (warm.cacheReadInputTokens > 0) {
-    return {
-      status: "observed",
-      message: "The warm request reported cached input tokens read from the provider cache.",
-      cold,
-      warm
-    };
-  }
-  return {
-    status: "not_observed",
-    message: "The warm request completed but reported zero cached input tokens.",
-    cold,
-    warm
-  };
-}
-function modalityReport(run, capabilities) {
-  const reports = [];
-  for (const modality of ["image", "audio", "video"]) {
-    const step = run.steps.find((candidate) => candidate.scenario === `modality.${modality}`);
-    if (step?.result?.capability) {
-      reports.push({
-        modality,
-        status: step.result.capability.status,
-        reason: step.result.capability.reason ?? ""
-      });
-      continue;
-    }
-    if (!capabilities.modalities.includes(modality)) {
-      reports.push({
-        modality,
-        status: "not_applicable",
-        reason: "The selected protocol has no standard input format for this modality."
-      });
-      continue;
-    }
-    reports.push({
-      modality,
-      status: "not_tested",
-      reason: step ? "This step did not finish and no capability conclusion is available." : "This modality was not included."
-    });
-  }
-  return reports;
-}
-function modalityWord(report) {
-  const name = report.modality === "image" ? "图片" : report.modality === "audio" ? "音频" : "视频";
-  if (report.status === "supported")
-    return `${name}支持`;
-  if (report.status === "rejected")
-    return `${name}被拒绝`;
-  if (report.status === "inconclusive")
-    return `${name}无法确认`;
-  if (report.status === "not_tested")
-    return `${name}未测`;
-  return `${name}不适用`;
-}
-function buildSummary(run, performance2, modalities, cache) {
-  const basic = performance2.find((scenario) => scenario.scenario === "text.basic");
-  const text = basic && basic.completedSamples > 0 ? "文字接口可用" : "文字接口未完成可用测试";
-  const modalityText = modalities.map(modalityWord).join("；");
-  const cacheText = cache.status === "observed" ? "缓存观测到命中" : cache.status === "not_observed" ? "缓存未观测到读取" : cache.status === "not_observable" ? "缓存无法观测" : cache.status === "not_completed" ? "缓存测试未完成" : "缓存测试不适用";
-  return `${text}；${modalityText}；${cacheText}。`;
-}
-function buildReport(run, capabilities) {
-  const performance2 = [
-    scenarioReport(run, "text.basic", "短问答"),
-    scenarioReport(run, "text.long-output", "持续输出"),
-    scenarioReport(run, "context.long", "长输入")
-  ];
-  const cache = buildCacheReport(run);
-  const modalities = modalityReport(run, capabilities);
-  const notes = [
-    "性能数字从测试执行端发出请求开始计时，包含连接和网络开销；它不是纯模型推理速度。",
-    "缓存结论只依据接口返回的用量字段；未观测到不等于该服务不支持缓存。",
-    "本报告只说明本次目标、协议、模型和测试规范下的结果，不判断模型厂商或上游。"
-  ];
-  if (run.steps.some((step) => step.result?.metrics && step.result.metrics.ttftMs === null)) {
-    notes.push("至少一个步骤没有可用的流式首 token 时间，因此该步骤不参与 TTFT 和 TPOT 统计。");
-  }
-  const finishedAt = [...run.steps].map((step) => step.result?.finishedAt).filter((value) => Boolean(value)).sort().at(-1) ?? run.updatedAt;
-  return {
-    schemaVersion: "1",
-    summary: buildSummary(run, performance2, modalities, cache),
-    runId: run.id,
-    suite: run.suite,
-    suiteVersion: run.suiteVersion,
-    target: run.target,
-    createdAt: run.createdAt,
-    finishedAt,
-    performance: performance2,
-    cache,
-    modalities,
-    notes,
-    steps: run.steps
-  };
-}
-
-// src/core/runs.ts
-import { randomBytes, randomUUID } from "node:crypto";
 
 // src/core/png.ts
 import { deflateSync } from "node:zlib";
@@ -1768,10 +1765,6 @@ function createRunRecord(input, capabilities, policy, options = {}) {
     steps: buildSuitePlan(input.protocol, input.suite, capabilities).map((step) => ({ ...step }))
   };
 }
-function toPublicRun(run) {
-  const { seed: _seed, ...publicRun } = run;
-  return publicRun;
-}
 function markRemainingSkipped(run, fromOrdinal) {
   for (const step of run.steps) {
     if (step.ordinal >= fromOrdinal && step.result?.status === "pending") {
@@ -1827,6 +1820,9 @@ function attachStepResult(run, stepId, result, now = new Date) {
   step.result = result;
   run.updatedAt = now.toISOString();
   recomputeRunStatus(run);
+}
+function nextPendingStep(run) {
+  return run.steps.find((step) => !step.result);
 }
 
 // src/protocols/helpers.ts
@@ -3110,425 +3106,11 @@ function runnerErrorFromPayload(payload) {
   });
 }
 
-// node_modules/@edgeone/makers-pg/dist/index.js
-function a(r, e) {
-  return { message: String(r), code: e || undefined };
-}
-function _(r, e) {
-  return { data: null, error: a(r, e) };
-}
-function m(r) {
-  return r === null ? "null" : typeof r == "boolean" ? r ? "true" : "false" : String(r);
-}
-function E(r) {
-  return String(r).replace(/%/g, "*");
-}
-function T(r) {
-  let e = String(r).trim().replace(/\/+$/, "");
-  return e = e.replace(/\/rest\/v1$/i, "").replace(/\/+$/, ""), e;
-}
-function b(r, e, t = {}) {
-  if (!r)
-    throw new Error("createClient(url, key) requires a Database URL");
-  if (!e)
-    throw new Error("createClient(url, key) requires a Publishable Key or Secret");
-  return new p(T(r), String(e), t);
-}
-var p = class {
-  constructor(e, t, i) {
-    this.url = e, this.key = t, this.headers = { ...i.headers || {} };
-  }
-  from(e) {
-    let t = String(e || "");
-    return !t || t.includes(".") || t === "private" || t === "auth" ? f.failed(this, a("from() only queries public", "RESOURCE_NOT_EXPOSED")) : new f(this, t);
-  }
-  async rpc(e, t = {}) {
-    let i = String(e || "");
-    return !i || i.includes(".") ? _("rpc() only calls public functions", "RESOURCE_NOT_EXPOSED") : this.request("POST", `/rest/v1/rpc/${encodeURIComponent(i)}`, { body: t });
-  }
-  async accessToken({ sub: e, role: t = "authenticated", expires_in: i = 3600 } = {}) {
-    if (!e)
-      return { access_token: null, error: a("sub required", "INVALID_CLAIM") };
-    if (t !== "authenticated")
-      return { access_token: null, error: a("role only allows authenticated", "INVALID_ROLE") };
-    let l = await this.request("POST", "/mint/v1/token", { body: { sub: e, ttl_seconds: i }, raw: true });
-    if (l.error)
-      return { access_token: null, error: l.error };
-    let s = l.data?.access_token ?? null;
-    return s ? { access_token: s, error: null } : { access_token: null, error: a("access_token missing", "TOKEN_MINT_FAILED") };
-  }
-  async request(e, t, { query: i, body: l, extraHeaders: s, want: c, raw: S } = {}) {
-    let y = i && [...i.entries()].length ? `?${i}` : "", A = `${this.url}${t}${y}`, g = { apikey: this.key, Authorization: this.headers.Authorization || `Bearer ${this.key}`, Accept: "application/json", ...this.headers, ...s };
-    l !== undefined && (g["Content-Type"] = "application/json");
-    let o;
-    try {
-      o = await fetch(A, { method: e, headers: g, body: l === undefined ? undefined : JSON.stringify(l) });
-    } catch (u) {
-      return _(u instanceof Error ? u.message : String(u), "DATABASE_UNAVAILABLE");
-    }
-    let d = await o.text(), n = null;
-    if (d)
-      try {
-        n = JSON.parse(d);
-      } catch {
-        n = { message: d };
-      }
-    if (!o.ok) {
-      let u = n && typeof n == "object" ? a(n.message || n.error || o.statusText, n.code) : a(o.statusText, undefined);
-      return u.code || (o.status === 401 ? u.code = "API_KEY_INVALID" : o.status === 403 ? u.code = "DATABASE_PERMISSION_DENIED" : o.status === 404 ? u.code = "RESOURCE_NOT_EXPOSED" : o.status === 429 ? u.code = "RATE_LIMIT_EXCEEDED" : o.status === 503 && (u.code = "DATABASE_UNAVAILABLE")), { data: null, error: u };
-    }
-    if (S)
-      return { data: n, error: null };
-    let h = n == null ? [] : Array.isArray(n) ? n : [n];
-    return c === "single" ? h.length === 0 || h.length > 1 ? _("JSON object requested, multiple (or no) rows returned", "PGRST116") : { data: h[0], error: null } : c === "maybeSingle" ? h.length === 0 ? { data: null, error: null } : h.length > 1 ? _("JSON object requested, multiple (or no) rows returned", "PGRST116") : { data: h[0], error: null } : { data: h, error: null };
-  }
-};
-var f = class r {
-  static failed(e, t) {
-    let i = new r(e, "");
-    return i._failed = t, i;
-  }
-  constructor(e, t) {
-    this._client = e, this._table = t, this._method = "GET", this._body = undefined, this._filters = [], this._orders = [], this._columns = "*", this._limit = undefined, this._range = undefined, this._want = "many", this._prefer = [], this._onConflict = undefined, this._selectCalled = false, this._failed = null, this._promise = null;
-  }
-  select(e) {
-    return this._selectCalled = true, e != null && String(e).trim() && (this._columns = String(e)), this._method === "GET" ? this._method = "GET" : this._prefer.push("return=representation"), this;
-  }
-  insert(e) {
-    return this._method = "POST", this._body = e, this;
-  }
-  upsert(e) {
-    return this._method = "POST", this._body = e, this._prefer.push("resolution=merge-duplicates", "return=representation"), this._selectCalled = true, this;
-  }
-  update(e) {
-    return this._method = "PATCH", this._body = e, this;
-  }
-  delete() {
-    return this._method = "DELETE", this;
-  }
-  eq(e, t) {
-    return this._filters.push([e, "eq", t]), this;
-  }
-  neq(e, t) {
-    return this._filters.push([e, "neq", t]), this;
-  }
-  gt(e, t) {
-    return this._filters.push([e, "gt", t]), this;
-  }
-  gte(e, t) {
-    return this._filters.push([e, "gte", t]), this;
-  }
-  lt(e, t) {
-    return this._filters.push([e, "lt", t]), this;
-  }
-  lte(e, t) {
-    return this._filters.push([e, "lte", t]), this;
-  }
-  like(e, t) {
-    return this._filters.push([e, "like", E(t)]), this;
-  }
-  ilike(e, t) {
-    return this._filters.push([e, "ilike", E(t)]), this;
-  }
-  is(e, t) {
-    return this._filters.push([e, "is", t]), this;
-  }
-  in(e, t) {
-    return this._filters.push([e, "in", t]), this;
-  }
-  order(e, { ascending: t = true } = {}) {
-    return this._orders.push(`${e}.${t ? "asc" : "desc"}`), this;
-  }
-  limit(e) {
-    return this._limit = e, this;
-  }
-  range(e, t) {
-    return this._range = [e, t], this;
-  }
-  single() {
-    return this._want = "single", this;
-  }
-  maybeSingle() {
-    return this._want = "maybeSingle", this;
-  }
-  then(e, t) {
-    return this._run().then(e, t);
-  }
-  _run() {
-    return this._promise || (this._promise = this._execute()), this._promise;
-  }
-  async _execute() {
-    if (this._failed)
-      return { data: null, error: this._failed };
-    if ((this._method === "PATCH" || this._method === "DELETE") && this._filters.length === 0)
-      return _(this._method === "PATCH" ? "update() requires a filter" : "delete() requires a filter", "FILTER_REQUIRED");
-    let e = new URLSearchParams;
-    (this._method === "GET" || this._selectCalled) && e.set("select", this._columns);
-    for (let [i, l, s] of this._filters)
-      if (l === "in") {
-        let c = (Array.isArray(s) ? s : []).map(m).join(",");
-        e.append(i, `in.(${c})`);
-      } else if (l === "is") {
-        let c = s === null ? "null" : s === true ? "true" : s === false ? "false" : String(s);
-        e.append(i, `is.${c}`);
-      } else
-        e.append(i, `${l}.${m(s)}`);
-    this._orders.length && e.set("order", this._orders.join(",")), this._limit != null && e.set("limit", String(this._limit)), this._range && (e.set("offset", String(this._range[0])), e.set("limit", String(this._range[1] - this._range[0] + 1))), this._onConflict && e.set("on_conflict", this._onConflict);
-    let t = {};
-    return this._prefer.length && (t.Prefer = [...new Set(this._prefer)].join(",")), this._client.request(this._method, `/rest/v1/${this._table}`, { query: e, body: this._body, extraHeaders: t, want: this._want });
-  }
-};
-
-// src/online/store.ts
-class OnlineStoreError extends Error {
-  code;
-  constructor(code, message) {
-    super(message);
-    this.code = code;
-  }
-}
-function isActive(run, now, activeMinutes) {
-  if (!["pending", "running"].includes(run.status))
-    return false;
-  const updated = new Date(run.updatedAt).getTime();
-  return Number.isFinite(updated) && now.getTime() - updated <= activeMinutes * 60000;
-}
-
-class MemoryOnlineStore {
-  runs = new Map;
-  capabilities = new Map;
-  async createRun(ownerId, run, limits) {
-    const now = new Date;
-    const runs = [...this.runs.values()];
-    const activeOwn = runs.filter((item) => item.ownerId === ownerId && isActive(item.run, now, limits.activeMinutes)).length;
-    if (activeOwn >= limits.maxActiveRuns) {
-      throw new OnlineStoreError("active_limit", "已有未完成的测试，请先继续或取消它。");
-    }
-    const dailyOwn = runs.filter((item) => {
-      if (item.ownerId !== ownerId)
-        return false;
-      const created = new Date(item.run.createdAt).getTime();
-      return now.getTime() - created <= 24 * 60 * 60 * 1000;
-    }).length;
-    if (dailyOwn >= limits.dailyRunLimit) {
-      throw new OnlineStoreError("daily_limit", "今天的测试额度已用完。");
-    }
-    const globalActive = runs.filter((item) => isActive(item.run, now, limits.activeMinutes)).length;
-    if (globalActive >= limits.maxGlobalActive) {
-      throw new OnlineStoreError("global_limit", "当前测试人数较多，请稍后再试。");
-    }
-    this.runs.set(run.id, { ownerId, run: structuredClone(run), version: 1 });
-  }
-  async getRun(ownerId, id) {
-    const found = this.runs.get(id);
-    if (!found || found.ownerId !== ownerId)
-      return null;
-    return { run: structuredClone(found.run), version: found.version };
-  }
-  async listRuns(ownerId) {
-    return [...this.runs.values()].filter((item) => item.ownerId === ownerId).sort((left, right) => right.run.createdAt.localeCompare(left.run.createdAt)).slice(0, 100).map((item) => ({ run: structuredClone(item.run), version: item.version }));
-  }
-  async saveRun(ownerId, run, expectedVersion) {
-    const found = this.runs.get(run.id);
-    if (!found || found.ownerId !== ownerId) {
-      throw new OnlineStoreError("not_found", "找不到这次测试。");
-    }
-    if (found.version !== expectedVersion) {
-      throw new OnlineStoreError("conflict", "这个测试已经被另一个请求更新，请刷新后再试。");
-    }
-    found.run = structuredClone(run);
-    found.version += 1;
-    return found.version;
-  }
-  async deleteRun(ownerId, id) {
-    const found = this.runs.get(id);
-    if (!found || found.ownerId !== ownerId)
-      return false;
-    return this.runs.delete(id);
-  }
-  async listCapabilities() {
-    return [...this.capabilities.values()].sort((left, right) => right.updatedAt.localeCompare(left.updatedAt)).map((record) => structuredClone(record));
-  }
-  async getCapability(id) {
-    const found = this.capabilities.get(id);
-    return found ? structuredClone(found) : null;
-  }
-  async createCapability(record) {
-    this.capabilities.set(record.id, structuredClone(record));
-  }
-  async saveCapability(record) {
-    if (!this.capabilities.has(record.id)) {
-      throw new OnlineStoreError("not_found", "找不到这个评审模型配置。");
-    }
-    this.capabilities.set(record.id, structuredClone(record));
-  }
-  async deleteCapability(id) {
-    return this.capabilities.delete(id);
-  }
-}
-function quotaError(error) {
-  const message = error.message ?? "";
-  if (message.includes("MST_ACTIVE_LIMIT")) {
-    return new OnlineStoreError("active_limit", "已有未完成的测试，请先继续或取消它。");
-  }
-  if (message.includes("MST_DAILY_LIMIT")) {
-    return new OnlineStoreError("daily_limit", "今天的测试额度已用完。");
-  }
-  if (message.includes("MST_GLOBAL_LIMIT")) {
-    return new OnlineStoreError("global_limit", "当前测试人数较多，请稍后再试。");
-  }
-  return new OnlineStoreError("database_error", "在线存储暂时不可用。");
-}
-
-class PostgresOnlineStore {
-  db;
-  constructor(url, secretKey) {
-    this.db = b(url, secretKey);
-  }
-  async createRun(ownerId, run, limits) {
-    const { error } = await this.db.rpc("mst_create_run", {
-      p_id: run.id,
-      p_owner: ownerId,
-      p_state: run,
-      p_max_active: limits.maxActiveRuns,
-      p_daily_limit: limits.dailyRunLimit,
-      p_active_minutes: limits.activeMinutes,
-      p_max_global: limits.maxGlobalActive
-    });
-    if (error)
-      throw quotaError(error);
-  }
-  async getRun(ownerId, id) {
-    const { data, error } = await this.db.from("mst_runs").select("state, version").eq("id", id).eq("owner_id", ownerId).maybeSingle();
-    if (error)
-      throw new OnlineStoreError("database_error", "在线存储暂时不可用。");
-    if (!data)
-      return null;
-    const row = data;
-    return { run: row.state, version: row.version };
-  }
-  async listRuns(ownerId) {
-    const { data, error } = await this.db.from("mst_runs").select("state, version").eq("owner_id", ownerId).order("created_at", { ascending: false }).limit(100);
-    if (error)
-      throw new OnlineStoreError("database_error", "在线存储暂时不可用。");
-    return data?.map((row) => ({ run: row.state, version: row.version })) ?? [];
-  }
-  async saveRun(ownerId, run, expectedVersion) {
-    const { data, error } = await this.db.from("mst_runs").update({
-      state: run,
-      version: expectedVersion + 1,
-      updated_at: new Date().toISOString()
-    }).eq("id", run.id).eq("owner_id", ownerId).eq("version", expectedVersion).select("version").maybeSingle();
-    if (error)
-      throw new OnlineStoreError("database_error", "在线存储暂时不可用。");
-    if (!data) {
-      throw new OnlineStoreError("conflict", "这个测试已经被另一个请求更新，请刷新后再试。");
-    }
-    return data.version;
-  }
-  async deleteRun(ownerId, id) {
-    const { data, error } = await this.db.from("mst_runs").delete().eq("id", id).eq("owner_id", ownerId).select("id");
-    if (error)
-      throw new OnlineStoreError("database_error", "在线存储暂时不可用。");
-    return Array.isArray(data) && data.length > 0;
-  }
-  async listCapabilities() {
-    const { data, error } = await this.db.from("mst_capabilities").select("*").order("updated_at", { ascending: false }).limit(100);
-    if (error)
-      throw new OnlineStoreError("database_error", "在线存储暂时不可用。");
-    return Array.isArray(data) ? data.map(capabilityFromRow) : [];
-  }
-  async getCapability(id) {
-    const { data, error } = await this.db.from("mst_capabilities").select("*").eq("id", id).maybeSingle();
-    if (error)
-      throw new OnlineStoreError("database_error", "在线存储暂时不可用。");
-    return data ? capabilityFromRow(data) : null;
-  }
-  async createCapability(record) {
-    const { error } = await this.db.from("mst_capabilities").insert(capabilityToRow(record));
-    if (error)
-      throw new OnlineStoreError("database_error", "无法保存评审模型配置。");
-  }
-  async saveCapability(record) {
-    const { data, error } = await this.db.from("mst_capabilities").update(capabilityToRow(record)).eq("id", record.id).select("id").maybeSingle();
-    if (error)
-      throw new OnlineStoreError("database_error", "无法保存评审模型配置。");
-    if (!data)
-      throw new OnlineStoreError("not_found", "找不到这个评审模型配置。");
-  }
-  async deleteCapability(id) {
-    const { data, error } = await this.db.from("mst_capabilities").delete().eq("id", id).select("id");
-    if (error)
-      throw new OnlineStoreError("database_error", "无法删除评审模型配置。");
-    return Array.isArray(data) && data.length > 0;
-  }
-}
-function capabilityFromRow(row) {
-  return {
-    id: String(row.id),
-    label: String(row.label),
-    kind: "judge",
-    protocol: String(row.protocol),
-    baseUrl: String(row.base_url),
-    model: String(row.model),
-    encryptedSecret: row.secret_encrypted,
-    secretHint: String(row.secret_hint ?? ""),
-    timeoutMs: Number(row.timeout_ms),
-    maxOutputTokens: Number(row.max_output_tokens),
-    enabled: Boolean(row.enabled),
-    updatedBy: String(row.updated_by ?? ""),
-    updatedAt: String(row.updated_at)
-  };
-}
-function capabilityToRow(record) {
-  return {
-    id: record.id,
-    label: record.label,
-    kind: record.kind,
-    protocol: record.protocol,
-    base_url: record.baseUrl,
-    model: record.model,
-    secret_encrypted: record.encryptedSecret,
-    secret_hint: record.secretHint,
-    timeout_ms: record.timeoutMs,
-    max_output_tokens: record.maxOutputTokens,
-    enabled: record.enabled,
-    updated_by: record.updatedBy,
-    updated_at: record.updatedAt
-  };
-}
-
-// src/online/crypto.ts
-import { createCipheriv, createDecipheriv, randomBytes as randomBytes2 } from "node:crypto";
-function decodeKey(keyBase64) {
-  if (!keyBase64) {
-    throw new Error("Master key is not configured");
-  }
-  const key = Buffer.from(keyBase64, "base64");
-  if (key.length !== 32) {
-    throw new Error("Master key must be 32 bytes encoded as base64");
-  }
-  return key;
-}
-function encryptSecret(plaintext, keyBase64) {
-  const key = decodeKey(keyBase64);
-  const iv = randomBytes2(12);
-  const cipher = createCipheriv("aes-256-gcm", key, iv);
-  const ciphertext = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
-  return {
-    algorithm: "aes-256-gcm",
-    iv: iv.toString("base64"),
-    tag: cipher.getAuthTag().toString("base64"),
-    ciphertext: ciphertext.toString("base64")
-  };
-}
-function secretHint(secret) {
-  return secret.length > 4 ? `••••${secret.slice(-4)}` : "••••";
-}
-
 // src/online/handler.ts
 var APP_NAME = "模型服务测试";
-var APP_VERSION = "0.1.0";
+var APP_VERSION = "0.2.0";
+var MAX_CLIENT_BODY_BYTES = 1024 * 1024;
+var CLIENT_RESULT_STATUSES = new Set(["completed", "failed", "timeout", "skipped", "cancelled"]);
 
 class OnlineHttpError extends Error {
   status;
@@ -3564,19 +3146,11 @@ function redirect(location, headers = {}) {
 function errorResponse(status, code, message) {
   return json({ error: { code, message } }, status);
 }
-function parseInteger(value, fallback, min, max) {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed))
-    return fallback;
-  return Math.min(max, Math.max(min, Math.trunc(parsed)));
+function isRecord2(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
-function quotaLimits(env) {
-  return {
-    maxActiveRuns: parseInteger(env.MST_MAX_ACTIVE_RUNS, 1, 1, 10),
-    dailyRunLimit: parseInteger(env.MST_DAILY_RUN_LIMIT, 10, 1, 1000),
-    activeMinutes: parseInteger(env.MST_ACTIVE_MINUTES, 30, 2, 24 * 60),
-    maxGlobalActive: parseInteger(env.MST_MAX_GLOBAL_ACTIVE, 50, 1, 500)
-  };
+function isSuite(value) {
+  return value === "quick" || value === "full";
 }
 function authenticate(request, env, now) {
   if (!env.MST_SESSION_SECRET)
@@ -3594,6 +3168,20 @@ function requireUser(request, env, now) {
   }
   return user;
 }
+function allowedUserIds(env) {
+  return new Set((env.MST_ALLOWED_USER_IDS ?? "").split(",").map((id) => id.trim()).filter(Boolean));
+}
+function accessForUser(user, env) {
+  const ids = allowedUserIds(env);
+  const allowAll = env.MST_ALLOW_ALL_USERS === "1" || ids.has("*");
+  const mode = allowAll ? "all" : ids.size > 0 ? "allowlist" : "admins";
+  return { allowed: allowAll || isAdmin(user) || ids.has(user.id), mode };
+}
+function requireAccess(user, env) {
+  if (!accessForUser(user, env).allowed) {
+    throw new OnlineHttpError(403, "not_invited", "当前在线测试为邀请制，你的 new-api 账号还没有测试资格。");
+  }
+}
 function assertSameOrigin(request) {
   if (!["POST", "DELETE", "PATCH", "PUT"].includes(request.method))
     return;
@@ -3604,102 +3192,45 @@ function assertSameOrigin(request) {
     throw new OnlineHttpError(403, "bad_origin", "不接受跨站写请求。");
   }
 }
-function isSuite(value) {
-  return value === "quick" || value === "full";
-}
 function validateCreateBody(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
+  if (!isRecord2(value)) {
     throw new OnlineHttpError(400, "invalid_body", "请求体不是有效的 JSON 对象。");
   }
-  const body = value;
-  if (typeof body.protocol !== "string" || !PROTOCOL_IDS.includes(body.protocol)) {
+  if (typeof value.protocol !== "string" || !PROTOCOL_IDS.includes(value.protocol)) {
     throw new OnlineHttpError(400, "unsupported_protocol", "请选择受支持的接口协议。");
   }
-  if (typeof body.baseUrl !== "string" || !body.baseUrl.trim()) {
+  if (typeof value.baseUrl !== "string" || !value.baseUrl.trim()) {
     throw new OnlineHttpError(400, "missing_base_url", "请填写 API 地址。");
   }
-  if (typeof body.model !== "string" || !body.model.trim()) {
+  if (typeof value.model !== "string" || !value.model.trim()) {
     throw new OnlineHttpError(400, "missing_model", "请填写目标模型。");
   }
-  if (!isSuite(body.suite)) {
+  if (!isSuite(value.suite)) {
     throw new OnlineHttpError(400, "invalid_suite", "请选择快速体检或完整测试。");
   }
-  return { protocol: body.protocol, baseUrl: body.baseUrl, model: body.model, suite: body.suite };
+  if (value.baseUrl.length > 2048 || value.model.length > 256) {
+    throw new OnlineHttpError(400, "invalid_input", "接口地址或模型名过长。");
+  }
+  return { protocol: value.protocol, baseUrl: value.baseUrl, model: value.model, suite: value.suite };
 }
 async function readJson(request) {
+  let text;
   try {
-    const parsed = await request.json();
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    text = await request.text();
+  } catch {
+    throw new OnlineHttpError(400, "invalid_json", "请求体不是有效的 JSON。");
+  }
+  if (text.length > MAX_CLIENT_BODY_BYTES) {
+    throw new OnlineHttpError(413, "body_too_large", "请求体过大。");
+  }
+  try {
+    const parsed = JSON.parse(text);
+    if (!isRecord2(parsed))
       throw new Error("not an object");
-    }
     return parsed;
   } catch {
     throw new OnlineHttpError(400, "invalid_json", "请求体不是有效的 JSON。");
   }
-}
-function summarize(run) {
-  const report = buildReport(run, getAdapter(run.target.protocol).capabilities);
-  return {
-    id: run.id,
-    createdAt: run.createdAt,
-    updatedAt: run.updatedAt,
-    model: run.target.model,
-    protocol: run.target.protocol,
-    suite: run.suite,
-    status: run.status,
-    summary: report.summary,
-    completedSteps: run.steps.filter((step) => step.result).length,
-    totalSteps: run.steps.length
-  };
-}
-function capabilityView(record) {
-  return {
-    id: record.id,
-    label: record.label,
-    kind: record.kind,
-    protocol: record.protocol,
-    baseUrl: record.baseUrl,
-    model: record.model,
-    secretHint: record.secretHint,
-    timeoutMs: record.timeoutMs,
-    maxOutputTokens: record.maxOutputTokens,
-    enabled: record.enabled,
-    updatedBy: record.updatedBy,
-    updatedAt: record.updatedAt
-  };
-}
-function validateCapabilityBody(value, existing) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new OnlineHttpError(400, "invalid_body", "请求体不是有效的 JSON 对象。");
-  }
-  const body = value;
-  const label = typeof body.label === "string" ? body.label.trim() : "";
-  const protocol = typeof body.protocol === "string" ? body.protocol : "";
-  const baseUrl = typeof body.baseUrl === "string" ? body.baseUrl.trim() : "";
-  const model = typeof body.model === "string" ? body.model.trim() : "";
-  if (!label || label.length > 80)
-    throw new OnlineHttpError(400, "invalid_label", "请填写配置名称（不超过 80 字）。");
-  if (!PROTOCOL_IDS.includes(protocol)) {
-    throw new OnlineHttpError(400, "unsupported_protocol", "请选择受支持的接口协议。");
-  }
-  if (!baseUrl)
-    throw new OnlineHttpError(400, "missing_base_url", "请填写评审服务的 API 地址。");
-  try {
-    parseAndValidateBaseUrl(baseUrl, { allowInsecureHttp: true, allowedPorts: null });
-  } catch (error) {
-    const mapped = asServiceError(error);
-    throw new OnlineHttpError(400, mapped.kind, mapped.message);
-  }
-  if (!model)
-    throw new OnlineHttpError(400, "missing_model", "请填写评审模型。");
-  const rawApiKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
-  if (!existing && !rawApiKey) {
-    throw new OnlineHttpError(400, "missing_api_key", "请填写评审服务的 API Key。");
-  }
-  const timeoutMs = typeof body.timeoutMs === "number" && Number.isFinite(body.timeoutMs) ? Math.min(1e5, Math.max(1000, Math.trunc(body.timeoutMs))) : existing?.timeoutMs ?? 30000;
-  const maxOutputTokens = typeof body.maxOutputTokens === "number" && Number.isFinite(body.maxOutputTokens) ? Math.min(2048, Math.max(1, Math.trunc(body.maxOutputTokens))) : existing?.maxOutputTokens ?? 256;
-  const enabled = typeof body.enabled === "boolean" ? body.enabled : existing?.enabled ?? true;
-  return { label, protocol, baseUrl: baseUrl.replace(/\/+$/, ""), model, apiKey: rawApiKey || null, timeoutMs, maxOutputTokens, enabled };
 }
 function onlineConfig(env) {
   const policy = runnerPolicyFromEnv(env);
@@ -3712,11 +3243,13 @@ function onlineConfig(env) {
     protocols: PROTOCOL_CAPABILITIES,
     features: {
       history: true,
-      quota: true,
+      localHistory: true,
+      quota: false,
       judge: false,
-      adminCapabilities: true,
+      adminCapabilities: false,
       login: true,
-      sessions: true
+      sessions: true,
+      invite: true
     },
     policy: {
       allowPrivateNetwork: false,
@@ -3750,12 +3283,64 @@ function defaultRunnerCaller() {
     }
   };
 }
-function mapStoreError(error) {
-  if (error instanceof OnlineStoreError) {
-    const status = error.code === "active_limit" || error.code === "daily_limit" ? 429 : error.code === "global_limit" ? 503 : error.code === "not_found" ? 404 : error.code === "conflict" ? 409 : 503;
-    throw new OnlineHttpError(status, error.code, error.message);
+var INPUT_SHAPE_POLICY = {
+  allowPrivateNetwork: true,
+  allowInsecureHttp: true,
+  allowedPorts: null,
+  timeoutMs: 1,
+  maxResponseBytes: 1
+};
+function reviveRun(value) {
+  if (!isRecord2(value) || !isRecord2(value.target)) {
+    throw new OnlineHttpError(400, "invalid_run", "测试状态不是有效的对象。");
   }
-  throw error;
+  const target = value.target;
+  const protocol = target.protocol;
+  if (typeof protocol !== "string" || !PROTOCOL_IDS.includes(protocol)) {
+    throw new OnlineHttpError(400, "invalid_run", "测试状态里的接口协议无效。");
+  }
+  if (typeof target.baseUrl !== "string" || typeof target.model !== "string" || !isSuite(value.suite)) {
+    throw new OnlineHttpError(400, "invalid_run", "测试状态里的目标信息无效。");
+  }
+  if (typeof value.id !== "string" || !/^[A-Za-z0-9_-]{8,80}$/.test(value.id)) {
+    throw new OnlineHttpError(400, "invalid_run", "测试编号无效。");
+  }
+  if (typeof value.seed !== "string" || !/^[0-9a-fA-F]{16,128}$/.test(value.seed)) {
+    throw new OnlineHttpError(400, "invalid_run", "测试种子无效。");
+  }
+  const createdAt = typeof value.createdAt === "string" ? new Date(value.createdAt) : new Date(Number.NaN);
+  if (Number.isNaN(createdAt.getTime())) {
+    throw new OnlineHttpError(400, "invalid_run", "测试创建时间无效。");
+  }
+  const capabilities = getAdapter(protocol).capabilities;
+  let run;
+  try {
+    run = createRunRecord({
+      protocol,
+      baseUrl: target.baseUrl,
+      model: target.model,
+      suite: value.suite
+    }, capabilities, INPUT_SHAPE_POLICY, { id: value.id, seed: value.seed, now: createdAt });
+  } catch (error) {
+    const mapped = asServiceError(error);
+    throw new OnlineHttpError(400, mapped.kind, mapped.message);
+  }
+  if (Array.isArray(value.steps)) {
+    for (const step of run.steps) {
+      const clientStep = value.steps.find((candidate) => isRecord2(candidate) && candidate.id === step.id);
+      if (!isRecord2(clientStep) || !isRecord2(clientStep.result))
+        continue;
+      if (typeof clientStep.result.status !== "string" || !CLIENT_RESULT_STATUSES.has(clientStep.result.status)) {
+        throw new OnlineHttpError(400, "invalid_run", "测试状态里的步骤结果无效。");
+      }
+      step.result = clientStep.result;
+    }
+  }
+  recomputeRunStatus(run);
+  return run;
+}
+function reportFor(run) {
+  return buildReport(run, getAdapter(run.target.protocol).capabilities);
 }
 function createOnlineHandler(options) {
   const env = options.env;
@@ -3793,144 +3378,41 @@ function createOnlineHandler(options) {
         const user2 = authenticate(request, env, now());
         if (!user2)
           return errorResponse(401, "unauthorized", "尚未登录。");
-        return json({ user: { id: user2.id, role: user2.role, isAdmin: isAdmin(user2) } });
+        return json({
+          user: { id: user2.id, role: user2.role, isAdmin: isAdmin(user2) },
+          access: accessForUser(user2, env)
+        });
       }
       if (path === "/api/auth/logout" && method === "POST") {
         return json({ ok: true }, 200, { "set-cookie": clearSessionCookie(cookieSecure) });
       }
       const user = requireUser(request, env, now());
-      if (!options.store) {
-        return errorResponse(503, "store_not_configured", "在线存储还未配置。");
-      }
-      const store = options.store;
-      if (path.startsWith("/api/admin/")) {
-        if (!isAdmin(user)) {
-          throw new OnlineHttpError(403, "admin_required", "只有管理员可以管理评审模型配置。");
-        }
-        if (path === "/api/admin/capabilities" && method === "GET") {
-          const records = await store.listCapabilities();
-          return json({ capabilities: records.map(capabilityView) });
-        }
-        if (path === "/api/admin/capabilities" && method === "POST") {
-          const input = validateCapabilityBody(await readJson(request), null);
-          if (!env.MST_CONFIG_KEY) {
-            throw new OnlineHttpError(503, "config_key_not_configured", "在线配置加密主密钥还未配置。");
-          }
-          const updatedAt = now();
-          const encryptedSecret = encryptSecret(input.apiKey, env.MST_CONFIG_KEY);
-          const record = {
-            id: randomUUID2(),
-            label: input.label,
-            kind: "judge",
-            protocol: input.protocol,
-            baseUrl: input.baseUrl,
-            model: input.model,
-            encryptedSecret,
-            secretHint: secretHint(input.apiKey),
-            timeoutMs: input.timeoutMs,
-            maxOutputTokens: input.maxOutputTokens,
-            enabled: input.enabled,
-            updatedBy: user.id,
-            updatedAt: updatedAt.toISOString()
-          };
-          await store.createCapability(record);
-          return json({ capability: capabilityView(record) }, 201);
-        }
-        const capabilityMatch = /^\/api\/admin\/capabilities\/([^/]+)$/.exec(path);
-        if (capabilityMatch && method === "PUT") {
-          const id = decodeURIComponent(capabilityMatch[1]);
-          const existing = await store.getCapability(id);
-          if (!existing)
-            throw new OnlineHttpError(404, "capability_not_found", "找不到这个评审模型配置。");
-          const input = validateCapabilityBody(await readJson(request), existing);
-          let encryptedSecret = existing.encryptedSecret;
-          let hint = existing.secretHint;
-          if (input.apiKey) {
-            if (!env.MST_CONFIG_KEY) {
-              throw new OnlineHttpError(503, "config_key_not_configured", "在线配置加密主密钥还未配置。");
-            }
-            encryptedSecret = encryptSecret(input.apiKey, env.MST_CONFIG_KEY);
-            hint = secretHint(input.apiKey);
-          }
-          const record = {
-            ...existing,
-            label: input.label,
-            protocol: input.protocol,
-            baseUrl: input.baseUrl,
-            model: input.model,
-            encryptedSecret,
-            secretHint: hint,
-            timeoutMs: input.timeoutMs,
-            maxOutputTokens: input.maxOutputTokens,
-            enabled: input.enabled,
-            updatedBy: user.id,
-            updatedAt: now().toISOString()
-          };
-          await store.saveCapability(record);
-          return json({ capability: capabilityView(record) });
-        }
-        if (capabilityMatch && method === "DELETE") {
-          const removed = await store.deleteCapability(decodeURIComponent(capabilityMatch[1]));
-          if (!removed)
-            throw new OnlineHttpError(404, "capability_not_found", "找不到这个评审模型配置。");
-          return json({ ok: true });
-        }
-        throw new OnlineHttpError(404, "not_found", "接口不存在。");
-      }
-      if (path === "/api/runs" && method === "GET") {
-        const runs = await store.listRuns(user.id);
-        return json({ runs: runs.map((item) => summarize(item.run)) });
-      }
-      if (path === "/api/runs" && method === "POST") {
+      if (path === "/api/test/start" && method === "POST") {
+        requireAccess(user, env);
         const input = validateCreateBody(await readJson(request));
         const capabilities = getAdapter(input.protocol).capabilities;
-        const policy = {
-          allowPrivateNetwork: true,
-          allowInsecureHttp: true,
-          allowedPorts: null,
-          timeoutMs: 1,
-          maxResponseBytes: 1
-        };
         let run;
         try {
-          run = createRunRecord(input, capabilities, policy);
+          run = createRunRecord(input, capabilities, INPUT_SHAPE_POLICY);
         } catch (error) {
-          const serviceError = asServiceError(error);
-          throw new OnlineHttpError(400, serviceError.kind, serviceError.message);
+          const mapped = asServiceError(error);
+          throw new OnlineHttpError(400, mapped.kind, mapped.message);
         }
-        try {
-          await store.createRun(user.id, run, quotaLimits(env));
-        } catch (error) {
-          mapStoreError(error);
-        }
-        return json({ run: toPublicRun(run), report: buildReport(run, capabilities) }, 201);
+        return json({ run, report: reportFor(run) }, 201);
       }
-      const stepMatch = /^\/api\/runs\/([^/]+)\/steps\/(.+)$/.exec(path);
-      if (stepMatch && method === "POST") {
-        const runId = decodeURIComponent(stepMatch[1]);
-        const stepId = decodeURIComponent(stepMatch[2]);
-        const stored = await store.getRun(user.id, runId);
-        if (!stored)
-          throw new OnlineHttpError(404, "run_not_found", "找不到这次测试。");
-        const run = stored.run;
-        const step = run.steps.find((candidate) => candidate.id === stepId);
-        if (!step)
-          throw new OnlineHttpError(404, "step_not_found", "找不到这个测试步骤。");
-        const capabilities = getAdapter(run.target.protocol).capabilities;
-        if (step.result) {
-          return json({ run: toPublicRun(run), report: buildReport(run, capabilities) });
-        }
-        if (run.status === "cancelled" || run.status === "completed" || run.status === "partial") {
-          throw new OnlineHttpError(409, "run_closed", "这次测试已经结束，不能再执行步骤。");
-        }
-        if (run.steps.some((candidate) => candidate.ordinal < step.ordinal && !candidate.result)) {
-          throw new OnlineHttpError(409, "step_out_of_order", "请按顺序执行测试步骤。");
-        }
+      if (path === "/api/test/step" && method === "POST") {
+        requireAccess(user, env);
         const body = await readJson(request);
-        const apiKey = body.apiKey;
-        if (typeof apiKey !== "string" || !apiKey.trim()) {
+        const run = reviveRun(body.run);
+        const apiKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
+        if (!apiKey)
           throw new OnlineHttpError(400, "missing_api_key", "请填写 API Key。");
+        if (run.status === "cancelled" || run.status === "completed" || run.status === "partial") {
+          return json({ run, report: reportFor(run) });
         }
+        const step = nextPendingStep(run);
+        if (!step)
+          return json({ run, report: reportFor(run) });
         const runnerUrl = env.MST_RUNNER_URL;
         const runnerSecret = env.MST_RUNNER_SECRET;
         if (!runnerUrl || !runnerSecret) {
@@ -3943,7 +3425,7 @@ function createOnlineHandler(options) {
           baseUrl: run.target.baseUrl,
           model: run.target.model,
           input: material.input,
-          apiKey: apiKey.trim()
+          apiKey
         };
         const runnerBody = JSON.stringify(payload);
         const runnerToken = issueRunnerToken(run.id, step.id, runnerBody, runnerSecret, now());
@@ -3967,60 +3449,19 @@ function createOnlineHandler(options) {
         if (shouldAbortAfterStep(step, stepResult)) {
           markRemainingSkipped(run, step.ordinal + 1);
         }
-        try {
-          await store.saveRun(user.id, run, stored.version);
-        } catch (error) {
-          mapStoreError(error);
-        }
-        return json({ run: toPublicRun(run), report: buildReport(run, capabilities) });
+        return json({ run, report: reportFor(run) });
       }
-      const cancelMatch = /^\/api\/runs\/([^/]+)\/cancel$/.exec(path);
-      if (cancelMatch && method === "POST") {
-        const runId = decodeURIComponent(cancelMatch[1]);
-        const stored = await store.getRun(user.id, runId);
-        if (!stored)
-          throw new OnlineHttpError(404, "run_not_found", "找不到这次测试。");
-        const run = stored.run;
+      if (path === "/api/test/cancel" && method === "POST") {
+        requireAccess(user, env);
+        const body = await readJson(request);
+        const run = reviveRun(body.run);
         cancelRun(run, now());
-        try {
-          await store.saveRun(user.id, run, stored.version);
-        } catch (error) {
-          mapStoreError(error);
-        }
-        return json({
-          run: toPublicRun(run),
-          report: buildReport(run, getAdapter(run.target.protocol).capabilities)
-        });
-      }
-      const runMatch = /^\/api\/runs\/([^/]+)$/.exec(path);
-      if (runMatch && method === "GET") {
-        const stored = await store.getRun(user.id, decodeURIComponent(runMatch[1]));
-        if (!stored)
-          throw new OnlineHttpError(404, "run_not_found", "找不到这次测试。");
-        return json({
-          run: toPublicRun(stored.run),
-          report: buildReport(stored.run, getAdapter(stored.run.target.protocol).capabilities)
-        });
-      }
-      if (runMatch && method === "DELETE") {
-        const deleted = await store.deleteRun(user.id, decodeURIComponent(runMatch[1]));
-        if (!deleted)
-          throw new OnlineHttpError(404, "run_not_found", "找不到这次测试。");
-        return json({ ok: true });
+        return json({ run, report: reportFor(run) });
       }
       return errorResponse(404, "not_found", "接口不存在。");
     } catch (error) {
       if (error instanceof OnlineHttpError) {
         return errorResponse(error.status, error.code, error.message);
-      }
-      if (error instanceof OnlineStoreError) {
-        try {
-          mapStoreError(error);
-        } catch (mapped) {
-          if (mapped instanceof OnlineHttpError) {
-            return errorResponse(mapped.status, mapped.code, mapped.message);
-          }
-        }
       }
       console.error("Unhandled online request error");
       return errorResponse(500, "internal_error", "服务器内部错误。");
@@ -4029,22 +3470,12 @@ function createOnlineHandler(options) {
 }
 
 // src/online/edgeone.ts
-function storeFor(env) {
-  const url = env.MST_PG_URL ?? env.MY_PG_URL;
-  const secret = env.MST_PG_SECRET_KEY ?? env.MY_PG_SECRET_KEY;
-  if (!url || !secret)
-    return null;
-  return new PostgresOnlineStore(url, secret);
-}
 async function onRequest(context) {
   const env = {
     ...process.env,
     ...context.env ?? {}
   };
-  const handler = createOnlineHandler({
-    env,
-    store: storeFor(env)
-  });
+  const handler = createOnlineHandler({ env });
   return handler(context.request);
 }
 var edgeone_default = onRequest;
