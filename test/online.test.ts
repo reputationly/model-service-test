@@ -220,6 +220,11 @@ test('online flow is stateless, invite-gated and never stores a server-side run'
     const callback = await handler(request(`/api/auth/callback?token=${encodeURIComponent(sso)}`));
     assert.equal(callback.status, 302);
     assert.ok((callback.headers.get('set-cookie') ?? '').startsWith(`${SESSION_COOKIE_NAME}=`));
+    const embeddedCallback = await handler(
+      request(`/api/auth/callback?token=${encodeURIComponent(sso)}&embed=1`),
+    );
+    assert.equal(embeddedCallback.status, 302);
+    assert.equal(embeddedCallback.headers.get('location'), '/?embed=1#/new');
 
     const startBody = { protocol: 'openai-chat', baseUrl: `${upstream.url}/v1`, model: 'mock-model', suite: 'quick' };
     assert.equal((await handler(request('/api/test/start', { method: 'POST', body: startBody }))).status, 401);

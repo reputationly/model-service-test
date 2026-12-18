@@ -1,4 +1,6 @@
 const app = document.querySelector('#app');
+const EMBEDDED = new URLSearchParams(window.location.search).get('embed') === '1';
+if (EMBEDDED) document.body.classList.add('embed');
 
 const SCENARIO_LABELS = {
   'text.basic': '文字问答',
@@ -314,6 +316,27 @@ function renderHeader(active) {
     { href: '#/new', label: '开始测试', key: 'new' },
     { href: '#/history', label: '测试记录', key: 'history' },
   ];
+  const nav = showNav
+    ? h(
+        'nav',
+        { class: 'nav', 'aria-label': '主要导航' },
+        ...links.map((link) =>
+          h('a', {
+            class: active === link.key ? 'active' : '',
+            href: link.href,
+            'aria-current': active === link.key ? 'page' : null,
+            'aria-disabled': running ? 'true' : null,
+            onclick: (event) => {
+              if (running) event.preventDefault();
+            },
+            text: link.label,
+          }),
+        ),
+      )
+    : null;
+  if (EMBEDDED) {
+    return nav ? h('header', { class: 'topbar embed-topbar' }, nav) : null;
+  }
   return h(
     'header',
     { class: 'topbar' },
@@ -334,24 +357,7 @@ function renderHeader(active) {
         h('span', { class: 'brand-sub', text: 'MODEL SERVICE TEST' }),
       ),
     ),
-    showNav
-      ? h(
-          'nav',
-          { class: 'nav', 'aria-label': '主要导航' },
-          ...links.map((link) =>
-            h('a', {
-              class: active === link.key ? 'active' : '',
-              href: link.href,
-              'aria-current': active === link.key ? 'page' : null,
-              'aria-disabled': running ? 'true' : null,
-              onclick: (event) => {
-                if (running) event.preventDefault();
-              },
-              text: link.label,
-            }),
-          ),
-        )
-      : null,
+    nav,
     h(
       'div',
       { class: 'top-actions' },
@@ -407,6 +413,14 @@ function render() {
 }
 
 function renderAccessDeniedView() {
+  if (EMBEDDED) {
+    return h(
+      'section',
+      { class: 'panel login-panel' },
+      h('h1', { text: '当前账号暂未开通模型测试' }),
+      h('p', { text: '这个账号暂时没有使用模型测试的权限。' }),
+    );
+  }
   return h(
     'section',
     { class: 'panel login-panel' },
@@ -426,7 +440,16 @@ function renderAccessDeniedView() {
 }
 
 function renderLoginView() {
-  const loginUrl = state.config?.loginUrl || '/api/auth/login';
+  let loginUrl = state.config?.loginUrl || '/api/auth/login';
+  if (EMBEDDED) {
+    try {
+      const url = new URL(loginUrl, window.location.href);
+      url.searchParams.set('embed', '1');
+      loginUrl = url.toString();
+    } catch {
+      // Keep the configured URL unchanged if it cannot be parsed.
+    }
+  }
   return h(
     'section',
     { class: 'panel login-panel' },
@@ -520,6 +543,7 @@ function renderNewView() {
     {
       class: 'panel form-stack',
       id: 'test-form',
+      novalidate: true,
       onsubmit: handleStartSubmit,
     },
     h(
@@ -547,7 +571,12 @@ function renderNewView() {
       { class: 'field', for: 'baseUrl' },
       h('span', { class: 'field-label', text: 'API 接口地址' }),
       baseUrlInput,
-      h('span', { class: 'field-help', id: 'base-url-help', text: baseUrlHelp(protocol?.id) }),
+      h('span', {
+        class: 'field-help',
+        id: 'base-url-help',
+        'aria-live': 'polite',
+        text: inspectBaseUrl(protocol?.id, draft.baseUrl ?? '', draft.model ?? '').message,
+      }),
     ),
     h(
       'div',
@@ -594,7 +623,11 @@ function renderNewView() {
     if (!selected) return;
     baseUrlInput.placeholder = placeholderForProtocol(selected.id);
     const help = form.querySelector('#base-url-help');
-    if (help) help.textContent = baseUrlHelp(selected.id);
+    const checked = inspectBaseUrl(selected.id, baseUrlInput.value, modelInput.value);
+    if (help) {
+      help.textContent = checked.message;
+      help.dataset.kind = checked.kind;
+    }
     const counts = stepCounts(selected);
     const quickCount = form.querySelector('#quick-count');
     const fullCount = form.querySelector('#full-count');
@@ -609,6 +642,8 @@ function renderNewView() {
   };
 
   protocolSelect.addEventListener('change', syncHints);
+  baseUrlInput.addEventListener('input', syncHints);
+  modelInput.addEventListener('input', syncHints);
   syncHints();
 
   return h(
@@ -617,10 +652,12 @@ function renderNewView() {
     h(
       'section',
       { class: 'hero' },
-      h('p', { class: 'eyebrow', text: 'WHAT WORKS — HOW FAST — WHAT CAN IT SEE' }),
-      h('h1', { text: '给任何一个模型 API，做一次可复现的体检。' }),
+      EMBEDDED ? null : h('p', { class: 'eyebrow', text: 'WHAT WORKS — HOW FAST — WHAT CAN IT SEE' }),
+      h('h1', { text: EMBEDDED ? '模型测试' : '给任何一个模型 API，做一次可复现的体检。' }),
       h('p', {
-        text: '看接口是否可用、首 token 多快、缓存是否真的读取，以及图片、音频、视频输入到底有没有生效。结论按证据说话，不判断模型厂商。',
+        text: EMBEDDED
+          ? '检查接口是否可用、响应速度、缓存读取，以及图片、音频、视频输入是否生效。'
+          : '看接口是否可用、首 token 多快、缓存是否真的读取，以及图片、音频、视频输入到底有没有生效。结论按证据说话，不判断模型厂商。',
       }),
     ),
     h(
@@ -676,16 +713,122 @@ function renderNewView() {
 
 function placeholderForProtocol(protocolId) {
   if (protocolId === 'anthropic-messages') return 'https://api.anthropic.com';
-  if (protocolId === 'gemini-generate-content') return 'https://generativelanguage.googleapis.com/v1beta';
-  if (protocolId === 'openai-responses') return 'https://api.openai.com/v1';
-  return 'https://api.openai.com/v1';
+  if (protocolId === 'gemini-generate-content') return 'https://generativelanguage.googleapis.com';
+  return 'https://api.openai.com';
 }
 
 function baseUrlHelp(protocolId) {
-  if (protocolId === 'anthropic-messages') return '填通用接口根地址，程序会拼上 /v1/messages。也可以直接填完整的 /messages 地址。';
-  if (protocolId === 'gemini-generate-content') return '填 Gemini 的基础地址，程序会拼上 /models/<模型>:streamGenerateContent?alt=sse。';
-  if (protocolId === 'openai-responses') return '填基础地址或 /v1，程序会拼上 /responses。';
-  return '填基础地址或 /v1，程序会拼上 /chat/completions。';
+  if (protocolId === 'anthropic-messages') return '只填域名或网关根地址，不用带 /v1；程序会自动拼上 /v1/messages。';
+  if (protocolId === 'gemini-generate-content') return '只填域名或网关根地址，不用带 /v1beta；程序会自动拼上 /v1beta/models/<模型>:streamGenerateContent。';
+  if (protocolId === 'openai-responses') return '只填域名或网关根地址，不用带 /v1；程序会自动拼上 /v1/responses。';
+  return '只填域名或网关根地址，不用带 /v1；程序会自动拼上 /v1/chat/completions。';
+}
+
+const ENDPOINT_SUFFIXES = {
+  'openai-chat': ['/chat/completions'],
+  'openai-responses': ['/responses'],
+  'anthropic-messages': ['/messages'],
+};
+
+function endpointPreview(protocolId, baseUrl, model) {
+  let url;
+  try {
+    url = new URL(baseUrl.trim());
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+  let path = url.pathname.replace(/\/+$/, '');
+  if (protocolId === 'gemini-generate-content') {
+    const cleanModel = (model || '<模型>').replace(/^models\//, '');
+    if (!path.includes(':streamGenerateContent')) {
+      if (!path) path = '/v1beta';
+      if (!path.endsWith('/models')) path = `${path}/models`;
+      path = `${path}/${encodeURIComponent(cleanModel)}:streamGenerateContent`;
+    }
+    url.pathname = path;
+    url.searchParams.set('alt', 'sse');
+    return url.toString();
+  }
+  const suffix = (ENDPOINT_SUFFIXES[protocolId] ?? ['/chat/completions'])[0];
+  if (!path) path = '/v1';
+  if (!path.endsWith(suffix)) path = `${path}${suffix}`;
+  url.pathname = path;
+  return url.toString();
+}
+
+function inspectBaseUrl(protocolId, raw, model = '') {
+  const value = raw.trim();
+  if (!value) return { kind: 'hint', message: baseUrlHelp(protocolId) };
+  if (/\s/.test(value)) return { kind: 'error', message: '地址中不能有空格，请删除空格后再试。' };
+  if (!/^https?:\/\//i.test(value)) {
+    return {
+      kind: 'error',
+      message: `地址需要以 https:// 开头，例如 https://${value.replace(/^\/+/, '')}`,
+    };
+  }
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    return { kind: 'error', message: '这不是有效的地址，请填写完整的 https://域名 地址。' };
+  }
+  if (url.username || url.password) {
+    return { kind: 'error', message: '地址里不要包含用户名或密码，请删除账号部分只保留域名和路径。' };
+  }
+  if (url.protocol === 'http:' && !state.config?.policy?.allowInsecureHttp) {
+    return { kind: 'error', message: '在线测试只允许 HTTPS，请把开头的 http:// 改成 https://。' };
+  }
+  if (url.search || url.hash) {
+    return { kind: 'error', message: '地址里不要带 ? 参数或 # 片段，只填写域名或网关路径即可。' };
+  }
+  const path = url.pathname.replace(/\/+$/, '');
+  const labels = {
+    'openai-chat': 'OpenAI 兼容 Chat Completions',
+    'openai-responses': 'OpenAI Responses',
+    'anthropic-messages': 'Anthropic Messages',
+    'gemini-generate-content': 'Gemini 原生接口',
+  };
+  for (const [otherProtocol, suffixes] of Object.entries(ENDPOINT_SUFFIXES)) {
+    if (otherProtocol === protocolId) continue;
+    if (suffixes.some((suffix) => path.endsWith(suffix))) {
+      return {
+        kind: 'error',
+        message: `这个地址看起来是 ${labels[otherProtocol]} 的接口路径，但当前选的是 ${labels[protocolId]}。请切换接口协议，或删掉末尾路径只填网关地址。`,
+      };
+    }
+  }
+  if (protocolId !== 'gemini-generate-content' && /\/models\/[^/]+:(streamGenerateContent|generateContent)$/.test(path)) {
+    return {
+      kind: 'error',
+      message: '这个地址看起来是 Gemini 原生接口；请把接口协议切换为 Gemini 原生 generateContent。',
+    };
+  }
+  if (protocolId === 'openai-chat' && /\/completions$/.test(path) && !path.endsWith('/chat/completions')) {
+    return {
+      kind: 'error',
+      message: '这是旧版 Completions 地址，当前测试使用 Chat Completions；请改用 /v1/chat/completions，或只填网关根地址。',
+    };
+  }
+  if (
+    !state.config?.policy?.allowPrivateNetwork &&
+    (/^https?:\/\/(localhost|127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(url.origin) ||
+      /\.local$/i.test(url.hostname))
+  ) {
+    return {
+      kind: 'error',
+      message: '在线测试不能访问本机或内网地址，请使用公网地址；内网服务需要下载离线版测试。',
+    };
+  }
+  const preview = endpointPreview(protocolId, value, model);
+  if (!preview) return { kind: 'error', message: '无法生成请求地址，请检查接口地址。' };
+  const notes = [];
+  if (/\/v1(beta)?\/?$/.test(path)) notes.push('这个版本路径可以保留，也可以删掉让系统自动补。');
+  if (ENDPOINT_SUFFIXES[protocolId]?.some((suffix) => path.endsWith(suffix))) notes.push('已识别为完整接口地址，将直接使用。');
+  return {
+    kind: 'preview',
+    message: `将请求：${preview}${notes.length ? `（${notes.join(' ')}）` : ''}`,
+  };
 }
 
 function stepCounts(capability) {
@@ -1373,6 +1516,13 @@ async function handleStartSubmit(event) {
   if (!input) return;
   if (!input.baseUrl || !input.model || !input.apiKey) {
     state.startError = '请填写 API 地址、目标模型和 API Key。';
+    state.draft = { protocol: input.protocol, baseUrl: input.baseUrl, model: input.model, suite: input.suite };
+    render();
+    return;
+  }
+  const checked = inspectBaseUrl(input.protocol, input.baseUrl, input.model);
+  if (checked.kind === 'error') {
+    state.startError = checked.message;
     state.draft = { protocol: input.protocol, baseUrl: input.baseUrl, model: input.model, suite: input.suite };
     render();
     return;

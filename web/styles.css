@@ -1169,3 +1169,173 @@ progress::-webkit-progress-value {
     break-inside: avoid;
   }
 }
+
+/* Draw the select arrow inside the control instead of relying on the OS. */
+select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 38px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 14 14'%3E%3Cpath d='M3 5l4 4 4-4' fill='none' stroke='%23646a73' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  background-size: 14px 14px;
+  cursor: pointer;
+}
+
+/* Embedded inside new-api: use the same neutral/blue tool-page palette as
+   Semi Design so the model test reads as a new-api page, not a second site. */
+body.embed {
+  --bg: #f7f8fa;
+  --panel: #ffffff;
+  --panel-muted: #f7f8fa;
+  --ink: #1f2329;
+  --muted: #646a73;
+  --faint: #8f959e;
+  --line: #e5e6eb;
+  --line-strong: #c9cdd4;
+  --accent: #0064fa;
+  --accent-strong: #0053d6;
+  --accent-soft: #eaf3ff;
+  --warm: #a05a00;
+  --warm-soft: #fff5e6;
+  --ok: #007a43;
+  --ok-soft: #e8f8ef;
+  --warn: #a05a00;
+  --warn-soft: #fff5e6;
+  --bad: #c02b2b;
+  --bad-soft: #ffe8e8;
+  --radius: 8px;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 14px;
+}
+
+body.embed .app-shell {
+  width: min(1180px, calc(100% - 32px));
+  padding-bottom: 32px;
+}
+
+body.embed .topbar {
+  min-height: 48px;
+  border-bottom-color: var(--line);
+}
+
+body.embed .main {
+  padding-top: 20px;
+}
+
+body.embed .hero {
+  gap: 6px;
+  margin-bottom: 18px;
+}
+
+body.embed .hero h1 {
+  font-size: 26px;
+  letter-spacing: -0.02em;
+  line-height: 1.3;
+}
+
+body.embed .hero p {
+  font-size: 14px;
+}
+
+body.embed .panel {
+  padding: 20px;
+}
+
+body.embed .panel-soft {
+  border-radius: 8px;
+}
+
+body.embed .nav {
+  gap: 2px;
+}
+
+body.embed .nav a {
+  padding: 6px 12px;
+  border-radius: 6px;
+  font-weight: 500;
+}
+
+body.embed .nav a:hover {
+  background: #f2f3f5;
+  color: var(--ink);
+}
+
+body.embed .nav a.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+body.embed .field-label {
+  font-weight: 600;
+}
+
+body.embed .field-help {
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.field-help[data-kind="error"] {
+  color: var(--bad);
+}
+
+body.embed input[type="text"],
+body.embed input[type="password"],
+body.embed input[type="url"],
+body.embed input[type="number"],
+body.embed select {
+  min-height: 36px;
+  border-color: var(--line);
+  border-radius: 6px;
+  background-color: #ffffff;
+  padding-top: 6px;
+  padding-bottom: 6px;
+  font-size: 14px;
+}
+
+body.embed input:focus,
+body.embed select:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(0, 100, 250, 0.14);
+}
+
+body.embed .button {
+  min-height: 34px;
+  padding: 6px 14px;
+  border-color: var(--line-strong);
+  border-radius: 6px;
+  background: #ffffff;
+  font-weight: 500;
+}
+
+body.embed .button:hover {
+  border-color: var(--accent);
+  background: #ffffff;
+  color: var(--accent);
+}
+
+body.embed .button-primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #ffffff;
+}
+
+body.embed .button-primary:hover {
+  border-color: var(--accent-strong);
+  background: var(--accent-strong);
+  color: #ffffff;
+}
+
+body.embed .suite-option {
+  border-radius: 6px;
+}
+
+body.embed .note-box {
+  border-radius: 8px;
+}
+
+body.embed .config-layout {
+  gap: 16px;
+}

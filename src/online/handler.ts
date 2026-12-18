@@ -40,7 +40,7 @@ import {
 } from './runner.js';
 
 const APP_NAME = '模型测试';
-const APP_VERSION = '0.2.3';
+const APP_VERSION = '0.2.4';
 const MAX_CLIENT_BODY_BYTES = 1024 * 1024;
 const CLIENT_RESULT_STATUSES = new Set(['completed', 'failed', 'timeout', 'skipped', 'cancelled']);
 const DEFAULT_OFFLINE_DOWNLOAD_URL = 'https://github.com/reputationly/model-service-test/releases/latest';
@@ -429,7 +429,9 @@ export function createOnlineHandler(options: OnlineHandlerOptions): (request: Re
         if (!user) return errorResponse(401, 'invalid_sso_token', '登录票据无效或已过期，请从 new-api 重新进入。');
         if (!env.MST_SESSION_SECRET) return errorResponse(503, 'session_not_configured', '会话密钥还未配置。');
         const session = issueSessionToken(user, env.MST_SESSION_SECRET, now());
-        return redirect('/#/new', { 'set-cookie': buildSessionCookie(session, cookieSecure) });
+        return redirect(url.searchParams.get('embed') === '1' ? '/?embed=1#/new' : '/#/new', {
+          'set-cookie': buildSessionCookie(session, cookieSecure),
+        });
       }
 
       if (path === '/api/auth/session' && method === 'GET') {

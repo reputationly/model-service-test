@@ -3109,7 +3109,7 @@ function runnerErrorFromPayload(payload) {
 
 // src/online/handler.ts
 var APP_NAME = "模型测试";
-var APP_VERSION = "0.2.3";
+var APP_VERSION = "0.2.4";
 var MAX_CLIENT_BODY_BYTES = 1024 * 1024;
 var CLIENT_RESULT_STATUSES = new Set(["completed", "failed", "timeout", "skipped", "cancelled"]);
 var DEFAULT_OFFLINE_DOWNLOAD_URL = "https://github.com/reputationly/model-service-test/releases/latest";
@@ -3431,7 +3431,9 @@ function createOnlineHandler(options) {
         if (!env.MST_SESSION_SECRET)
           return errorResponse(503, "session_not_configured", "会话密钥还未配置。");
         const session = issueSessionToken(user2, env.MST_SESSION_SECRET, now());
-        return redirect("/#/new", { "set-cookie": buildSessionCookie(session, cookieSecure) });
+        return redirect(url.searchParams.get("embed") === "1" ? "/?embed=1#/new" : "/#/new", {
+          "set-cookie": buildSessionCookie(session, cookieSecure)
+        });
       }
       if (path === "/api/auth/session" && method === "GET") {
         const user2 = authenticate(request, env, now());

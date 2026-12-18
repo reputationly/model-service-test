@@ -1,6 +1,6 @@
 {
   "name": "model-service-test",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "private": true,
   "type": "module",
   "description": "Generic model service checks for online and offline use",
