@@ -15,9 +15,15 @@ async function runDesktop() {
   });
 
   if (process.env.MST_DESKTOP_HEADLESS === '1') {
+    let shuttingDown = false;
     const shutdown = () => {
+      if (shuttingDown) return;
+      shuttingDown = true;
       worker.postMessage({ type: 'shutdown' });
-      void worker.terminate().finally(() => process.exit(0));
+      const forceTimer = setTimeout(() => {
+        void worker.terminate().finally(() => process.exit(0));
+      }, 5000);
+      forceTimer.unref?.();
     };
     process.once('SIGINT', shutdown);
     process.once('SIGTERM', shutdown);
