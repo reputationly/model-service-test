@@ -1,11 +1,31 @@
+import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 
+function resolveWorkerPath() {
+  // Bun 1.3.x on Windows stores compiled virtual entrypoints with forward slashes
+  // (B:/~BUN/root/...), while passing a file:// URL to Worker converts it to backslashes.
+  return fileURLToPath(new URL('./worker-boot.js', import.meta.url)).replace(/\\/g, '/');
+}
+
 async function runDesktop() {
-  const worker = new Worker(new URL('./worker-boot.js', import.meta.url));
+  const worker = new Worker(resolveWorkerPath());
   const url = await waitForServer(worker);
   worker.on('message', (message) => {
     if (message?.type === 'quit') process.exit(0);
   });
+
+  if (process.env.MST_DESKTOP_HEADLESS === '1') {
+    const shutdown = () => {
+      worker.postMessage({ type: 'shutdown' });
+      void worker.terminate().finally(() => process.exit(0));
+    };
+    process.once('SIGINT', shutdown);
+    process.once('SIGTERM', shutdown);
+    worker.once('exit', (code) => {
+      process.exit(code ?? 0);
+    });
+    return;
+  }
 
   try {
     const { Webview, SizeHint } = await import('webview-bun');
@@ -57,15 +77,9 @@ function waitForServer(worker) {
   });
 }
 
-if (process.env.MST_DESKTOP_HEADLESS === '1') {
-  process.env.MST_NO_OPEN = '1';
-  const { main } = await import('./server.js');
-  await main();
-} else {
-  try {
-    await runDesktop();
-  } catch (error) {
-    console.error('模型测试启动失败：', error);
-    process.exit(1);
-  }
+try {
+  await runDesktop();
+} catch (error) {
+  console.error('模型测试启动失败：', error);
+  process.exit(1);
 }
