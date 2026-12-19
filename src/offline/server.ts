@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
+import { isMainThread } from 'node:worker_threads';
 import { buildReport } from '../core/report.js';
 import { executeStep, shouldAbortAfterStep } from '../core/runner.js';
 import {
@@ -20,7 +21,7 @@ import { PROTOCOL_CAPABILITIES, getAdapter } from '../protocols/index.js';
 import { LocalRunStore } from './store.js';
 
 const APP_NAME = '模型测试';
-const APP_VERSION = '0.2.11';
+const APP_VERSION = '0.2.12';
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -479,6 +480,6 @@ async function isExistingOfflineServer(port: number): Promise<boolean> {
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMainThread && process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   await main();
 }
